@@ -1,54 +1,103 @@
-# Paper Finder & Downloader
+# PaperFetch 2.0
 
-A Python GUI application that helps you find and download academic papers using DOI or title search, with Sci-Hub integration.
+## Overview
+**PaperFetch** is a cross-platform reference paper downloader with a PyQt5-based graphical user interface (GUI). It is designed to help users search, download, and manage academic papers efficiently. The application is modular, with the core logic separated from the user interface, making it easy to maintain and extend.
+
+---
 
 ## Features
+### 1. **Cross-Platform Compatibility**
+- Runs on Windows, macOS, and Linux.
+- Built using Python and PyQt5, ensuring a consistent user experience across platforms.
 
-- **DOI or Title Search**: Enter either a DOI (Digital Object Identifier) or paper title to find the corresponding paper
-- **Title-to-DOI Resolution**: Automatically converts paper titles to DOIs using CrossRef and OA.mg APIs
-- **Multi-Domain Sci-Hub Support**: Tries multiple Sci-Hub domains to find available papers
-- **PDF Download**: Directly download located PDFs with a single click
-- **Threaded Operations**: Runs network operations in separate threads to keep the UI responsive
-- **Progress Feedback**: Shows real-time status updates during search and download operations
+### 2. **Graphical User Interface (GUI)**
+- A user-friendly interface built with PyQt5.
+- Includes various widgets such as buttons, text fields, tables, and dialogs for seamless interaction.
 
-## Requirements
+### 3. **Paper Downloading**
+- Allows users to search for academic papers using metadata (e.g., title, author, DOI).
+- Supports downloading papers directly from online repositories.
 
-- Python 3.x
-- Required packages:
-  - `tkinter` (usually included with Python)
-  - `requests`
-  - `beautifulsoup4`
+### 4. **PDF Metadata Parsing**
+- Extracts metadata (e.g., title, authors, publication year) from downloaded PDF files.
+- Uses optional dependencies like `PyPDF2` or `fitz` (PyMuPDF) for PDF handling.
 
-Install dependencies with:
-```
-pip install requests beautifulsoup4
-```
+### 5. **Browser Automation**
+- Supports browser-based automation for downloading papers from websites that require login or CAPTCHA handling.
+- Utilizes Selenium (if installed) for automated browser interactions.
 
-## Usage
+### 6. **Configuration Management**
+- Stores user preferences and settings in a JSON configuration file.
+- The configuration file is located in the user's application data directory.
 
-1. Run the script: `python paper_finder.py`
-2. Enter either:
-   - A DOI (e.g., `10.1038/nature12373`)
-   - A paper title (e.g., "Deep learning for computer vision")
-3. Click "Search & Download"
-4. Once found, click "Download PDF" to save the paper
+### 7. **Optional Dependency Support**
+- The application can function with or without optional dependencies:
+  - **PDF Handling**: `PyPDF2` or `fitz` for parsing PDF metadata.
+  - **Browser Automation**: `Selenium` for automated downloads.
+  - **HTTP Requests**: `curl_cffi` for efficient HTTP communication.
 
-## Technical Details
+### 8. **Modular Design**
+- **Logic Package**: Contains the core functionality, including parsers, engines, and helpers. This package is independent of the GUI.
+- **UI Package**: Contains all PyQt5-based components, such as windows, dialogs, and models.
 
-- Uses CrossRef and OA.mg APIs for title-to-DOI resolution
-- Attempts multiple Sci-Hub domains for reliability
-- Parses Sci-Hub pages to find PDF iframe sources
-- Includes proper user-agent headers for API requests
-- Provides detailed status updates in the UI
+---
 
-## Disclaimer
+## Application Structure
+The application is divided into two main packages:
 
-This tool is provided for educational purposes only. Please respect copyright laws and only download papers you are legally entitled to access. The developers are not responsible for how this tool is used.
+### 1. **Logic Package**
+- Handles all non-GUI functionality.
+- Includes:
+  - **Engines**: Core logic for searching and downloading papers.
+  - **Parsers**: Extracts metadata from PDFs and other sources.
+  - **Helpers**: Utility functions for file handling, HTTP requests, etc.
 
-## Screenshot
+### 2. **UI Package**
+- Contains the PyQt5-based graphical user interface.
+- Includes:
+  - **Windows**: Main application window and other sub-windows.
+  - **Dialogs**: Pop-up dialogs for user input or notifications.
+  - **Models**: Data models for managing and displaying information in tables and lists.
 
-[Would include an image of the GUI here if available]
+---
 
-## License
+## Entry Point
+The application starts with the `Fetcher.py` script, which serves as the entry point. Below is a breakdown of its functionality:
 
-MIT License - Free for personal and educational use
+### **Main Functionality**
+1. **PyQt5 Check**:
+   - Ensures that PyQt5 is installed. If not, the application exits with an error message.
+
+2. **Application Initialization**:
+   - Creates a `QApplication` object, which is required to run any PyQt5 application.
+   - Sets the application name (`PaperFetch`) and organization name.
+
+3. **Configuration Loading**:
+   - Loads the configuration file (`config.json`) from the user's application data directory.
+   - The `Config` object manages user preferences and settings.
+
+4. **Main Window**:
+   - Creates an instance of the `MainWindow` class, which represents the main GUI window.
+   - Passes the `Config` object to the `MainWindow` for accessing user settings.
+
+5. **Event Loop**:
+   - Starts the Qt event loop using `app.exec_()`, which keeps the application running and responsive to user interactions.
+
+---
+
+## Dependencies
+### **Required**
+- **Python 3.x**
+- **PyQt5**: Provides the GUI framework.
+
+### **Optional**
+- **PyPDF2** or **fitz**: For PDF metadata extraction.
+- **Selenium**: For browser automation.
+- **curl_cffi**: For efficient HTTP requests.
+
+---
+
+## How to Run
+1. **Install Dependencies**:
+   ```bash
+   pip install PyQt5
