@@ -104,15 +104,21 @@ class Config:
         return self.data.get(key, default)
 
     def download_dir(self):
-        """Folder where downloaded PDFs are saved (paper_tank in code root by default)."""
+        """Folder where downloaded PDFs are saved — ``paper_tank/`` at the
+        project root by default. A legacy ``.../paperfetch`` path from older
+        versions is migrated to ``paper_tank/``; any other custom folder the
+        user picked in Settings is respected."""
         d = self.data.get("download_dir") or ""
+        legacy = os.path.join(user_downloads_dir(), "paperfetch")
+        if d and os.path.abspath(os.path.expanduser(d)) == os.path.abspath(legacy):
+            d = ""  # stale default from the pre-paper_tank versions
         if d:
             try:
                 os.makedirs(d, exist_ok=True)
                 return d
             except Exception:
                 pass
-        # default: paper_tank under code root
+        # default: paper_tank under the code root
         try:
             os.makedirs(PAPER_TANK_DIR, exist_ok=True)
             self.data["download_dir"] = PAPER_TANK_DIR
