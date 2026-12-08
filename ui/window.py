@@ -300,6 +300,10 @@ class MainWindow(QMainWindow):
         self.lib_count.setObjectName("muted")
         head.addWidget(self.lib_count)
         head.addStretch(1)
+        btn_clear = QPushButton("Clear library…")
+        btn_clear.setToolTip("Remove all catalog entries (PDF files on disk are kept)")
+        btn_clear.clicked.connect(self._lib_clear)
+        head.addWidget(btn_clear)
         btn_refresh = QPushButton("Refresh")
         btn_refresh.clicked.connect(self._refresh_library)
         head.addWidget(btn_refresh)
@@ -639,6 +643,37 @@ class MainWindow(QMainWindow):
             return
         self._refresh_library()
         self.statusBar().showMessage(f"Scanned {len(rows)} PDFs from {folder}; library updated.", 6000)
+
+    def _lib_clear(self):
+        """Empty the library catalog after confirmation (files stay on disk)."""
+        count = len(self.lib_rows)
+        if count == 0:
+            QMessageBox.information(self, "Fetcher", "The library is already empty.")
+            return
+        resp = QMessageBox.question(
+            self, "Clear library",
+            f"Remove all {count} entries from the library catalog?\n\n"
+            "This does NOT delete PDF files on disk. You can re-scan a folder "
+            "to index them again.",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if resp != QMessageBox.Yes:
+            return
+        try:
+            db.clear_all_papers()
+        except Exception as e:
+            QMessageBox.critical(self, "Error", f"Could not clear the library:\n{e}")
+            return
+        # Reset topics/cluster state to match the now-empty catalog.
+        self._cluster_result = None
+        self._cluster_rows = []
+        self._cluster_texts = []
+        self.cluster_list.clear()
+        self.topic_model.set_results([])
+        self.cluster_count.setText("Not clustered yet")
+        self.diagram.clear("Library cleared. Cluster again to see a diagram.")
+        self._refresh_library()
+        self._clear_details()
+        self.statusBar().showMessage(f"Cleared {count} library entries (PDFs kept on disk).", 6000)
 
     # ---------------------------------------------------------------- fetch
     def _fetch_browse(self):

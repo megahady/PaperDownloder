@@ -173,6 +173,17 @@ def delete_paper(doi):
         conn.close()
 
 
+def clear_all_papers():
+    """Remove all rows from the library (does not delete PDF files)."""
+    init_db()
+    conn = _connect()
+    try:
+        conn.execute("DELETE FROM papers")
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def migrate_downloads_json():
     """One-time import of the legacy downloads.json registry into SQLite.
 
@@ -207,4 +218,4 @@ def migrate_downloads_json():
         return 0
 
 
-__all__ = ['init_db', 'upsert_paper', 'get_all_papers', 'get_paper_by_doi', 'delete_paper', 'migrate_downloads_json']
+__all__ = ['init_db', 'upsert_paper', 'get_all_papers', 'get_paper_by_doi', 'delete_paper', 'clear_all_papers', 'migrate_downloads_json']
