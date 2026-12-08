@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+
+# Local data / outputs (keep the repo source-only)
+lib/
+paper_tank/
+*.db
+*.sqlite
+*.sqlite3
+*.csv
+*.log
+access_log_*
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

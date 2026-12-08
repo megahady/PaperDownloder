@@ -217,4 +217,82 @@ class FinderResultsModel(QAbstractTableModel):
         self.endResetModel()
 
 
-__all__ = ['DownloadResultsModel', 'FinderResultsModel', 'ResultsProxy']
+class LibraryModel(QAbstractTableModel):
+    """Mendeley-style library table over SQLite paper rows.
+
+    Columns: Title, Authors, Year, Journal, DOI, Status, File. Status cells
+    are colour-coded; the underlying row dict is available via ``row_at``.
+    """
+
+    COLUMNS = ["Title", "Authors", "Year", "Journal", "DOI", "Status", "File"]
+
+    def __init__(self, parent=None):
+        """Start with an empty row list."""
+        super().__init__(parent)
+        self._rows = []
+
+    def rowCount(self, parent=QModelIndex()):
+        return len(self._rows)
+
+    def columnCount(self, parent=QModelIndex()):
+        return len(self.COLUMNS)
+
+    def headerData(self, section, orientation, role=Qt.DisplayRole):
+        if orientation == Qt.Horizontal and role == Qt.DisplayRole:
+            return self.COLUMNS[section]
+        return None
+
+    def row_at(self, i):
+        """Return the underlying dict for row *i* (or None)."""
+        if 0 <= i < len(self._rows):
+            return self._rows[i]
+        return None
+
+    def data(self, index, role=Qt.DisplayRole):
+        if not index.isValid():
+            return None
+        r = self._rows[index.row()]
+        key = self.COLUMNS[index.column()].lower()
+        if key == "file":
+            val = r.get("_file_display") or r.get("file_path") or r.get("file_path_abs") or ""
+        elif key == "status":
+            val = r.get("status") or ""
+        else:
+            val = r.get(key, "")
+        if role == Qt.DisplayRole:
+            return str(val)
+        if role == Qt.UserRole:
+            if key == "year":
+                try:
+                    return int(val)
+                except (TypeError, ValueError):
+                    return 0
+            return str(val)
+        if role == Qt.ForegroundRole and key == "status":
+            color = {
+                "downloaded": QColor("#2e7d32"),
+                "missing": QColor("#9e7b00"),
+                "failed": QColor("#c62828"),
+                "skipped": QColor("#9e7b00"),
+                "not_in_list": QColor("#607080"),
+                "stopped": QColor("#607080"),
+            }.get(str(val))
+            if color:
+                return color
+        if role == Qt.ToolTipRole:
+            if key in ("title", "abstract"):
+                return str(val)
+        return None
+
+    def set_results(self, rows):
+        """Replace the whole library set in one reset."""
+        self.beginResetModel()
+        self._rows = list(rows)
+        self.endResetModel()
+
+    def rows(self):
+        """Return a shallow copy of the current rows."""
+        return list(self._rows)
+
+
+__all__ = ['DownloadResultsModel', 'FinderResultsModel', 'ResultsProxy', 'LibraryModel']

@@ -25,7 +25,34 @@ from logic.report import summarize, save_attempts_csv
 from logic.finder import run_finder_pipeline
 from logic.http import HTTPClient
 from logic.scihub import check_mirrors
+from logic.config import LIB_DIR
 from .signals import WorkerSignals
+
+
+def _record_meta(record):
+    """Extract (title, authors, year, journal, abstract, keywords) dict from a
+    parsed reference record, tolerating the many field names in use."""
+    try:
+        title, authors = extract_title_and_authors(record)
+    except Exception:
+        title, authors = "", ""
+    if not isinstance(record, dict):
+        return {"title": title, "authors": authors, "year": "", "journal": "",
+                "abstract": "", "keywords": ""}
+    def pick(*keys):
+        for k in keys:
+            v = record.get(k)
+            if isinstance(v, list):
+                v = "; ".join(str(x).strip() for x in v if str(x).strip())
+            if v not in (None, ""):
+                return str(v).strip()
+        return ""
+    year = pick("year", "Year", "YEAR", "PY", "Y1", "date", "issued", "publication_year")
+    journal = pick("journal", "Journal", "journal_name", "JO", "JF", "T2", "publisher", "venue")
+    abstract = pick("abstract", "Abstract", "AB", "summary")
+    keywords = pick("keywords", "Keywords", "KW", "keyword", "tags")
+    return {"title": title or "", "authors": authors or "", "year": year,
+            "journal": journal, "abstract": abstract, "keywords": keywords}
 
 
 def _save_access_log(config, session, emit):
@@ -36,8 +63,10 @@ def _save_access_log(config, session, emit):
         attempts = session.attempts.to_dicts()
         if not attempts:
             return
+        logs_dir = os.path.join(LIB_DIR, "logs")
+        os.makedirs(logs_dir, exist_ok=True)
         path = os.path.join(
-            config.download_dir(),
+            logs_dir,
             "access_log_" + time.strftime("%Y%m%d_%H%M%S") + ".csv",
         )
         count = save_attempts_csv(attempts, path)
@@ -154,7 +183,13 @@ class BulkWorker(QThread):
                 try:
                     res = download_paper(session, rec, emit)
                     if res.get("status") == "downloaded" and res.get("file"):
-                        register_download(res.get("doi"), res["file"], res.get("title"))
+                        meta = _record_meta(rec)
+                        register_download(
+                            res.get("doi"), res["file"], res.get("title") or meta["title"],
+                            authors=meta["authors"], year=meta["year"], journal=meta["journal"],
+                            abstract=meta["abstract"], keywords=meta["keywords"],
+                            status="downloaded", source_folder=self.config.download_dir(),
+                        )
                 except Exception as e:
                     title, authors = extract_title_and_authors(rec)
                     res = {"title": title, "authors": authors,
@@ -193,7 +228,13 @@ class SingleWorker(QThread):
             self.signals.progress.emit(0, 1)
             res = download_paper(session, self.record, emit)
             if res.get("status") == "downloaded" and res.get("file"):
-                register_download(res.get("doi"), res["file"], res.get("title"))
+                meta = _record_meta(self.record)
+                register_download(
+                    res.get("doi"), res["file"], res.get("title") or meta["title"],
+                    authors=meta["authors"], year=meta["year"], journal=meta["journal"],
+                    abstract=meta["abstract"], keywords=meta["keywords"],
+                    status="downloaded", source_folder=self.config.download_dir(),
+                )
             self.signals.result.emit(0, res)
             self.signals.progress.emit(1, 1)
             _save_access_log(self.config, session, emit)

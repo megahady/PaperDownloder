@@ -19,7 +19,6 @@ except Exception:
 
 from .doi import clean_doi, find_doi_from_text
 from .parsers import detect_publisher_from_doi
-from .registry import load_download_registry, save_download_registry
 
 def _pdf_doi_in_text(text):
     """Strict DOI sniffing for PDF text (require a DOI: marker or a long
@@ -419,13 +418,12 @@ def extract_pdf_meta(path, data=None):
     return doi, _choose_local_title(sources)
 
 def scan_pdf_folder(folder):
-    """Walk *folder* for PDFs, merge doi -> path into the persistent registry,
-    and return result-table rows (status "downloaded", "location" set)."""
+    """Walk *folder* for PDFs, register into DB, return result rows."""
+    from .registry import register_download
     folder = os.path.abspath(folder)
     if not os.path.isdir(folder):
         return []
-    reg = load_download_registry()
-    rows, changed = [], False
+    rows = []
     for dirpath, dirnames, filenames in os.walk(folder):
         dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
         for fn in sorted(filenames):
@@ -441,13 +439,11 @@ def scan_pdf_folder(folder):
             doi, title = extract_pdf_meta(path, data)
             doi = DOI_FROM_NAME or doi
             title = title or os.path.splitext(fn)[0]
-            info = {"path": path, "title": title, "size": size,
-                    "registered": time.strftime("%Y-%m-%d %H:%M:%S")}
             if doi:
-                key = clean_doi(doi).lower()
-                if reg.get(key) != info:
-                    reg[key] = info
-                    changed = True
+                try:
+                    register_download(doi=doi, path=path, title=title, status="downloaded", source_folder=folder)
+                except Exception:
+                    pass
             rows.append({
                 "title": title,
                 "authors": "",
@@ -461,8 +457,6 @@ def scan_pdf_folder(folder):
                 "open_access": None,
                 "size": size,
             })
-    if changed:
-        save_download_registry(reg)
     return rows
 
 

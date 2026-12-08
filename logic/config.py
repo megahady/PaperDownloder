@@ -9,6 +9,17 @@ from .system import user_config_dir, user_downloads_dir
 
 DEFAULT_UNPAYWALL_EMAIL = "paperfetch.user@gmail.com"
 
+# Code/project root: .../Paper3 (three levels up: logic -> PaperFetch -> archive -> Paper3).
+# Override with the FETCHER_ROOT environment variable when running from a
+# different layout. paper_tank/ holds PDFs, lib/ holds the SQLite database.
+_env_root = os.environ.get("FETCHER_ROOT")
+if _env_root:
+    CODE_ROOT = os.path.abspath(os.path.expanduser(_env_root))
+else:
+    CODE_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', '..'))
+PAPER_TANK_DIR = os.path.join(CODE_ROOT, 'paper_tank')
+LIB_DIR = os.path.join(CODE_ROOT, 'lib')
+
 DEFAULT_CONFIG = {
     "download_dir": "",
     "delay_min": 4.0,
@@ -41,7 +52,7 @@ DEFAULT_CONFIG = {
         "https://sci-hub.shop",
         "https://sci-hub.vg",
     ],
-    "theme": "dark",
+    "theme": "light",
     "watch_dir": "",
     "human_handoff": True,
 }
@@ -93,8 +104,7 @@ class Config:
         return self.data.get(key, default)
 
     def download_dir(self):
-        """Folder where downloaded PDFs are saved. Creates it on demand and
-        falls back to ~/paperfetch when the configured path is unusable."""
+        """Folder where downloaded PDFs are saved (paper_tank in code root by default)."""
         d = self.data.get("download_dir") or ""
         if d:
             try:
@@ -102,6 +112,13 @@ class Config:
                 return d
             except Exception:
                 pass
+        # default: paper_tank under code root
+        try:
+            os.makedirs(PAPER_TANK_DIR, exist_ok=True)
+            self.data["download_dir"] = PAPER_TANK_DIR
+            return PAPER_TANK_DIR
+        except Exception:
+            pass
         downloads = user_downloads_dir()
         folder = os.path.join(downloads, "paperfetch")
         try:
@@ -140,4 +157,4 @@ class Config:
         return random.uniform(lo, hi)
 
 
-__all__ = ['Config', 'DEFAULT_CONFIG', 'DEFAULT_UNPAYWALL_EMAIL']
+__all__ = ['Config', 'DEFAULT_CONFIG', 'DEFAULT_UNPAYWALL_EMAIL', 'CODE_ROOT', 'PAPER_TANK_DIR', 'LIB_DIR']

@@ -2,6 +2,8 @@
 from .system import *
 from .identities import *
 from .config import *
+from .db import *
+from .cluster import *
 from .doi import *
 from .registry import *
 from .pdf import *
@@ -17,6 +19,8 @@ from .finder import *
 from .system import __all__ as _all__system
 from .identities import __all__ as _all__identities
 from .config import __all__ as _all__config
+from .db import __all__ as _all__db
+from .cluster import __all__ as _all__cluster
 from .doi import __all__ as _all__doi
 from .registry import __all__ as _all__registry
 from .pdf import __all__ as _all__pdf
@@ -32,6 +36,8 @@ _ALL = []
 _ALL += _all__system
 _ALL += _all__identities
 _ALL += _all__config
+_ALL += _all__db
+_ALL += _all__cluster
 _ALL += _all__doi
 _ALL += _all__registry
 _ALL += _all__pdf

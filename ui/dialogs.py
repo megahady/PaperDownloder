@@ -513,6 +513,12 @@ class OAFinderDialog(QDialog):
         except Exception as e:
             QMessageBox.warning(self, "PaperFind", f"Could not write DOI list: {e}")
             return
+        if hasattr(self.main, "load_doi_list"):
+            self.main.load_doi_list(path)
+            self.main.statusBar().showMessage(
+                f"{len(dois)} DOIs loaded into the Fetch tab.", 6000)
+            self.accept()
+            return
         self.main.bulk_file_edit.setText(path)
         self.main.radio_list.setChecked(True)
         self.main.statusBar().showMessage(

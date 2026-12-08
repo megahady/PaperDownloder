@@ -1,43 +1,62 @@
-"""MainWindow: simpler cross-platform PyQt5 UI with Fetch / Library / Clusters tabs."""
+"""MainWindow: Mendeley-style single-window UI (Library / Fetch / Topics).
+
+Layout: left navigation sidebar, top search + primary action, center table,
+and an always-visible right details panel. Backed by SQLite (lib/papers.db),
+with downloads saved into paper_tank/ at the code root.
+"""
+
 import os
 import re
 import csv
 import threading
-import time
+
 from collections import defaultdict
-from dataclasses import dataclass, field, asdict
 
 try:
     import PyQt5
-    from PyQt5.QtCore import Qt
-    from PyQt5.QtGui import QFont, QColor
+    from PyQt5.QtCore import Qt, QUrl, QSortFilterProxyModel
+    from PyQt5.QtGui import QFont, QColor, QDesktopServices
     from PyQt5.QtWidgets import (
-        QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
-        QPushButton, QTextEdit, QTableView, QHeaderView, QFileDialog, QSpinBox,
-        QProgressBar, QMessageBox, QTabWidget, QAbstractItemView, QGroupBox, QPlainTextEdit,
+        QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
+        QLabel, QLineEdit, QPushButton, QTextEdit, QTableView, QHeaderView,
+        QFileDialog, QSpinBox, QProgressBar, QMessageBox, QSplitter,
+        QPlainTextEdit, QFrame, QScrollArea, QListWidget, QListWidgetItem,
+        QStackedWidget, QAbstractItemView, QSizePolicy,
     )
 except Exception:  # pragma: no cover
     PyQt5 = None
-    Qt = QFont = QColor = QApplication = QMainWindow = QWidget = QVBoxLayout = QHBoxLayout = QLabel = QLineEdit = QPushButton = QTextEdit = QTableView = QHeaderView = QFileDialog = QSpinBox = QProgressBar = QMessageBox = QTabWidget = QAbstractItemView = QGroupBox = QPlainTextEdit = None
-
-from logic.pdf import scan_pdf_folder
-from logic.report import build_text_report, save_csv
-from logic.doi import clean_doi, extract_record_doi
-from logic.crossref import crossref_metadata_by_doi, crossref_resolve_title, metadata_to_record
-from logic.parsers import detect_publisher_from_doi, detect_publisher_from_file, parse_reference_file
-from logic.registry import load_download_registry, registry_with_existing_files
-from logic.system import open_url, reveal_in_filemanager, __version__
-from logic.config import DEFAULT_UNPAYWALL_EMAIL
-from .models import DownloadResultsModel
-from .dialogs import SettingsDialog
-from .workers import BulkWorker, SingleWorker
+    Qt = QUrl = QSortFilterProxyModel = QFont = QColor = QDesktopServices = None
+    QApplication = QMainWindow = QWidget = QVBoxLayout = QHBoxLayout = QGridLayout = None
+    QLabel = QLineEdit = QPushButton = QTextEdit = QTableView = QHeaderView = None
+    QFileDialog = QSpinBox = QProgressBar = QMessageBox = QSplitter = QPlainTextEdit = None
+    QFrame = QScrollArea = QListWidget = QListWidgetItem = QStackedWidget = None
+    QAbstractItemView = QSizePolicy = None
 
 try:
-    from sklearn.feature_extraction.text import TfidfVectorizer
-    from sklearn.cluster import KMeans
-    HAVE_SKLEARN = True
-except Exception:
-    HAVE_SKLEARN = False
+    import matplotlib
+    matplotlib.use("Qt5Agg")
+    from matplotlib.figure import Figure
+    from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
+    HAVE_MATPLOTLIB = True
+except Exception:  # pragma: no cover
+    HAVE_MATPLOTLIB = False
+
+from logic.config import DEFAULT_UNPAYWALL_EMAIL, PAPER_TANK_DIR
+from logic import db
+from logic.pdf import scan_pdf_folder
+from logic.doi import clean_doi, extract_record_doi
+from logic.parsers import detect_publisher_from_doi, parse_reference_file
+from logic.cluster import HAVE_SKLEARN, cluster_texts, cluster_label
+from logic.system import open_url, reveal_in_filemanager, __version__
+from .models import DownloadResultsModel, LibraryModel
+from .dialogs import SettingsDialog
+from .workers import BulkWorker
+
+
+CLUSTER_COLORS = [
+    "#2f6fbf", "#e8712f", "#3aa06a", "#b44bb0", "#d4a017",
+    "#1fa2b8", "#c04040", "#7a8b2f", "#5b5bd6", "#b06a3a",
+]
 
 
 def _normalize_doi(doi):
@@ -50,227 +69,620 @@ def _norm_title(s):
     return re.sub(r"[^a-z0-9 ]+", " ", (s or "").lower()).strip()
 
 
+class ClusterDiagram(QWidget):
+    """Cluster scatter diagram (matplotlib when available, text fallback)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._have_mpl = False
+        self._dark = True
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        if HAVE_MATPLOTLIB:
+            try:
+                self.fig = Figure(figsize=(5, 2.8))
+                self.canvas = FigureCanvas(self.fig)
+                self.canvas.setMinimumHeight(210)
+                self.canvas.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+                lay.addWidget(self.canvas)
+                self._have_mpl = True
+            except Exception:
+                self._have_mpl = False
+        if not self._have_mpl:
+            self.text = QPlainTextEdit()
+            self.text.setReadOnly(True)
+            lay.addWidget(self.text)
+
+    def set_theme(self, dark):
+        self._dark = bool(dark)
+
+    def plot(self, result, rows, title=""):
+        if not result:
+            self.clear("Cluster the library to see a diagram.")
+            return
+        labels = result.get("labels") or []
+        coords = result.get("coords") or []
+        k = result.get("k") or 0
+        if not self._have_mpl:
+            self._plot_text(result, rows)
+            return
+        bg = "#1b1f27" if self._dark else "#ffffff"
+        fg = "#d6dbe6" if self._dark else "#20242e"
+        self.fig.clear()
+        self.fig.patch.set_facecolor(bg)
+        ax = self.fig.add_subplot(111)
+        ax.set_facecolor(bg)
+        means = {}
+        for cid in range(k):
+            pts = [(coords[i][0], coords[i][1])
+                   for i, lab in enumerate(labels) if lab == cid and i < len(coords)]
+            if not pts:
+                continue
+            xs = [p[0] for p in pts]
+            ys = [p[1] for p in pts]
+            color = CLUSTER_COLORS[cid % len(CLUSTER_COLORS)]
+            ax.scatter(xs, ys, s=26, color=color, alpha=0.85, edgecolors="white", linewidths=0.4)
+            means[cid] = (sum(xs) / len(xs), sum(ys) / len(ys), color)
+        for cid, (mx, my, color) in means.items():
+            label = cluster_label(result.get("top_terms"), cid, max_terms=3)
+            ax.text(mx, my, label, fontsize=7.5, fontweight="bold",
+                    color=fg, ha="center", va="center",
+                    bbox=dict(boxstyle="round,pad=0.25", fc=color, ec="none", alpha=0.75))
+        ax.set_xticks([])
+        ax.set_yticks([])
+        for spine in ax.spines.values():
+            spine.set_color(fg)
+        if title:
+            ax.set_title(title, fontsize=9, color=fg)
+        self.fig.tight_layout()
+        self.canvas.draw_idle()
+
+    def _plot_text(self, result, rows):
+        lines = [f"clusters: {result.get('k')}"]
+        for cid in range(result.get("k") or 0):
+            terms = result.get("top_terms", {}).get(cid) or []
+            n = sum(1 for lab in result.get("labels", []) if lab == cid)
+            lines.append(f"\n=== {cluster_label(result.get('top_terms'), cid)}  ({n} papers)")
+            if terms:
+                lines.append("mutual terms: " + ", ".join(terms))
+        self.text.setPlainText("\n".join(lines))
+
+    def clear(self, msg=""):
+        if self._have_mpl:
+            self.fig.clear()
+            self.canvas.draw_idle()
+        else:
+            self.text.setPlainText(msg)
+
+
 class MainWindow(QMainWindow):
-    """Simpler cross-platform UI: Fetch (list+compare+download), Library (scan), Clusters (k-means)."""
+    """Mendeley-style shell: sidebar Library/Fetch/Topics + always-on details."""
 
     def __init__(self, config):
         super().__init__()
         self.config = config
-        self.setWindowTitle(f"PaperFetch {__version__}")
-        self.resize(1180, 780)
+        self.setWindowTitle(f"Fetcher {__version__}")
+        self.resize(1280, 820)
         self.worker = None
         self.busy_lock = threading.Lock()
         self.settings_dlg = SettingsDialog(config, self)
 
         # Fetch state
-        self.fetch_records = []        # parsed records from list file
-        self.fetch_recon = []          # reconciled rows for table
+        self.fetch_records = []
+        self.fetch_recon = []
         self.fetch_folder = ""
-        self.fetch_folder_rows = []    # rows from scanned folder
+        self.fetch_folder_rows = []
 
-        # Library state
+        # Library / topics state
         self.lib_rows = []
         self.lib_folder = ""
+        self._cluster_result = None
+        self._cluster_rows = []
+        self._cluster_texts = []
+
+        # Details state
+        self._det_file = ""
+        self._det_doi = ""
 
         self._build_ui()
-        self._apply_theme(config.get("theme", "dark"))
+        self._apply_theme(config.get("theme", "light"))
+        self._set_page(0)
+        try:
+            db.migrate_downloads_json()
+        except Exception:
+            pass
+        self._refresh_library()
 
+    # ------------------------------------------------------------------ UI
     def _build_ui(self):
         central = QWidget()
         self.setCentralWidget(central)
-        outer = QVBoxLayout(central)
-        outer.setContentsMargins(12, 12, 12, 12)
-        outer.setSpacing(8)
+        root = QVBoxLayout(central)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
 
-        # top bar
-        bar = QHBoxLayout()
-        title = QLabel("PaperFetch")
-        f = QFont()
-        f.setPointSize(f.pointSize() + 2)
-        f.setBold(True)
-        title.setFont(f)
-        bar.addWidget(title)
-        bar.addWidget(QLabel("cross-platform downloader"))
-        bar.addStretch(1)
-        self.btn_settings = QPushButton("Settings")
-        self.btn_settings.clicked.connect(self._open_settings)
-        self.theme_btn = QPushButton("Light" if self.config.get("theme") == "dark" else "Dark")
-        self.theme_btn.clicked.connect(self._toggle_theme)
-        bar.addWidget(self.btn_settings)
-        bar.addWidget(self.theme_btn)
-        outer.addLayout(bar)
+        root.addWidget(self._build_topbar())
 
-        self.tabs = QTabWidget()
-        self.tabs.addTab(self._build_fetch_tab(), "Fetch")
-        self.tabs.addTab(self._build_library_tab(), "Library")
-        self.tabs.addTab(self._build_clusters_tab(), "Clusters")
-        outer.addWidget(self.tabs, 1)
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        body.addWidget(self._build_sidebar())
+
+        splitter = QSplitter(Qt.Horizontal)
+        splitter.setChildrenCollapsible(False)
+        self.stack = QStackedWidget()
+        self.stack.addWidget(self._build_library_page())
+        self.stack.addWidget(self._build_fetch_page())
+        self.stack.addWidget(self._build_topics_page())
+        splitter.addWidget(self.stack)
+        splitter.addWidget(self._build_details_panel())
+        splitter.setStretchFactor(0, 1)
+        splitter.setStretchFactor(1, 0)
+        splitter.setSizes([900, 340])
+        body.addWidget(splitter, 1)
+        root.addLayout(body, 1)
 
         self.status = self.statusBar()
         self.progress = QProgressBar()
-        self.progress.setMaximumWidth(320)
+        self.progress.setMaximumWidth(300)
         self.progress.setVisible(False)
         self.status.addPermanentWidget(self.progress)
 
-    # ---------- Fetch tab ----------
-    def _build_fetch_tab(self):
+    def _build_topbar(self):
+        bar = QFrame()
+        bar.setObjectName("topBar")
+        lay = QHBoxLayout(bar)
+        lay.setContentsMargins(16, 10, 16, 10)
+        lay.setSpacing(12)
+        title = QLabel("Fetcher")
+        f = QFont()
+        f.setPointSize(f.pointSize() + 5)
+        f.setBold(True)
+        title.setFont(f)
+        lay.addWidget(title)
+        sub = QLabel("Paper library & downloader")
+        sub.setObjectName("subtitle")
+        lay.addWidget(sub)
+        lay.addStretch(1)
+        self.search_edit = QLineEdit()
+        self.search_edit.setPlaceholderText("Search papers…")
+        self.search_edit.setClearButtonEnabled(True)
+        self.search_edit.setMinimumWidth(260)
+        self.search_edit.textChanged.connect(self._on_search)
+        lay.addWidget(self.search_edit)
+        self.primary_btn = QPushButton("Scan folder…")
+        self.primary_btn.setObjectName("primary")
+        self.primary_btn.clicked.connect(self._on_primary)
+        lay.addWidget(self.primary_btn)
+        return bar
+
+    def _build_sidebar(self):
+        side = QFrame()
+        side.setObjectName("sidebar")
+        side.setFixedWidth(200)
+        lay = QVBoxLayout(side)
+        lay.setContentsMargins(8, 14, 8, 12)
+        lay.setSpacing(6)
+
+        nav_head = QLabel("WORKSPACE")
+        nav_head.setObjectName("sidebarHead")
+        lay.addWidget(nav_head)
+
+        self.nav = QListWidget()
+        self.nav.setObjectName("navList")
+        self.nav.setFrameShape(QFrame.NoFrame)
+        for text in ("Library", "Fetch", "Topics"):
+            self.nav.addItem(QListWidgetItem("  " + text))
+        self.nav.currentRowChanged.connect(self._set_page)
+        lay.addWidget(self.nav)
+        lay.addStretch(1)
+
+        self.btn_settings = QPushButton("⚙  Settings")
+        self.btn_settings.clicked.connect(self._open_settings)
+        lay.addWidget(self.btn_settings)
+        self.theme_btn = QPushButton("🌓  Toggle theme")
+        self.theme_btn.clicked.connect(self._toggle_theme)
+        lay.addWidget(self.theme_btn)
+        return side
+
+    # ---- Library page
+    def _build_library_page(self):
         w = QWidget()
         v = QVBoxLayout(w)
-        v.setContentsMargins(8, 8, 8, 8)
-        v.setSpacing(8)
+        v.setContentsMargins(16, 14, 16, 14)
+        v.setSpacing(10)
 
-        # add list
-        g = QGroupBox("Add papers (list)")
-        gl = QVBoxLayout(g)
-        row = QHBoxLayout()
-        row.addWidget(QLabel("Reference file:"))
+        head = QHBoxLayout()
+        title = QLabel("Library")
+        title.setObjectName("pageTitle")
+        head.addWidget(title)
+        self.lib_count = QLabel("0 papers")
+        self.lib_count.setObjectName("muted")
+        head.addWidget(self.lib_count)
+        head.addStretch(1)
+        btn_refresh = QPushButton("Refresh")
+        btn_refresh.clicked.connect(self._refresh_library)
+        head.addWidget(btn_refresh)
+        btn_scan = QPushButton("Scan folder…")
+        btn_scan.clicked.connect(self._lib_scan)
+        head.addWidget(btn_scan)
+        v.addLayout(head)
+
+        self.lib_model = LibraryModel(self)
+        self.lib_proxy = QSortFilterProxyModel(self)
+        self.lib_proxy.setSourceModel(self.lib_model)
+        self.lib_proxy.setFilterKeyColumn(-1)
+        self.lib_proxy.setFilterCaseSensitivity(Qt.CaseInsensitive)
+        self.lib_proxy.setSortRole(Qt.UserRole)
+        self.lib_table = QTableView()
+        self.lib_table.setModel(self.lib_proxy)
+        self._style_table(self.lib_table)
+        self.lib_table.setSortingEnabled(True)
+        self.lib_table.sortByColumn(0, Qt.AscendingOrder)
+        self.lib_table.doubleClicked.connect(self._on_library_double_click)
+        self.lib_table.selectionModel().currentChanged.connect(self._on_library_current)
+        v.addWidget(self.lib_table, 1)
+        self.lib_empty = QLabel(
+            "No papers yet. Click “Scan folder…” to index PDFs into paper_tank/, "
+            "or download some from the Fetch tab.")
+        self.lib_empty.setObjectName("muted")
+        self.lib_empty.setWordWrap(True)
+        v.addWidget(self.lib_empty)
+        return w
+
+    # ---- Fetch page
+    def _build_fetch_page(self):
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.setContentsMargins(16, 14, 16, 14)
+        v.setSpacing(10)
+
+        head = QHBoxLayout()
+        title = QLabel("Fetch")
+        title.setObjectName("pageTitle")
+        head.addWidget(title)
+        self.fetch_stats_label = QLabel("Load a list to begin.")
+        self.fetch_stats_label.setObjectName("muted")
+        head.addWidget(self.fetch_stats_label)
+        head.addStretch(1)
+        v.addLayout(head)
+
+        # Import row
+        imp = QFrame()
+        imp.setObjectName("card")
+        il = QGridLayout(imp)
+        il.setContentsMargins(12, 10, 12, 10)
+        il.setHorizontalSpacing(8)
+        il.setVerticalSpacing(6)
+        il.addWidget(QLabel("Reference file:"), 0, 0)
         self.fetch_file_edit = QLineEdit()
         self.fetch_file_edit.setPlaceholderText(".bib / .ris / .csv / .txt")
-        row.addWidget(self.fetch_file_edit, 1)
+        il.addWidget(self.fetch_file_edit, 0, 1)
         btn_browse = QPushButton("Browse…")
         btn_browse.clicked.connect(self._fetch_browse)
-        row.addWidget(btn_browse)
-        gl.addLayout(row)
-        row2 = QHBoxLayout()
-        row2.addWidget(QLabel("Or paste DOIs (one per line):"))
+        il.addWidget(btn_browse, 0, 2)
+        il.addWidget(QLabel("Or paste DOIs:"), 1, 0, Qt.AlignTop)
         self.fetch_paste = QPlainTextEdit()
-        self.fetch_paste.setMaximumHeight(80)
+        self.fetch_paste.setMaximumHeight(64)
         self.fetch_paste.setPlaceholderText("10.1234/abc\n10.5678/def")
-        row2.addWidget(self.fetch_paste, 1)
-        gl.addLayout(row2)
-        btn_parse_paste = QPushButton("Load pasted DOIs")
-        btn_parse_paste.clicked.connect(self._fetch_load_paste)
-        gl.addWidget(btn_parse_paste)
-        v.addWidget(g)
-
-        # compare with folder
-        g2 = QGroupBox("Compare list with folder (already downloaded)")
-        g2l = QVBoxLayout(g2)
-        row3 = QHBoxLayout()
-        row3.addWidget(QLabel("Folder to check:"))
+        il.addWidget(self.fetch_paste, 1, 1)
+        btn_paste = QPushButton("Load DOIs")
+        btn_paste.clicked.connect(self._fetch_load_paste)
+        il.addWidget(btn_paste, 1, 2)
+        il.addWidget(QLabel("Compare folder:"), 2, 0)
         self.fetch_folder_edit = QLineEdit()
-        self.fetch_folder_edit.setPlaceholderText("folder with PDFs (optional)")
-        row3.addWidget(self.fetch_folder_edit, 1)
-        btn_scanf = QPushButton("Scan folder & compare")
-        btn_scanf.clicked.connect(self._fetch_scan_folder)
-        row3.addWidget(btn_scanf)
-        g2l.addLayout(row3)
-        self.fetch_stats_label = QLabel("No list loaded yet.")
-        g2l.addWidget(self.fetch_stats_label)
-        v.addWidget(g2)
+        self.fetch_folder_edit.setPlaceholderText("folder with downloaded PDFs (optional)")
+        il.addWidget(self.fetch_folder_edit, 2, 1)
+        btn_compare = QPushButton("Scan & compare")
+        btn_compare.clicked.connect(self._fetch_scan_folder)
+        il.addWidget(btn_compare, 2, 2)
+        v.addWidget(imp)
 
-        # table
         self.fetch_model = DownloadResultsModel(self)
         self.fetch_table = QTableView()
         self.fetch_table.setModel(self.fetch_model)
-        self.fetch_table.setSelectionBehavior(QTableView.SelectRows)
-        self.fetch_table.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
-        self.fetch_table.horizontalHeader().setStretchLastSection(True)
+        self._style_table(self.fetch_table)
+        self.fetch_table.setSortingEnabled(False)
+        self.fetch_table.selectionModel().currentChanged.connect(self._on_fetch_current)
         v.addWidget(self.fetch_table, 1)
 
-        # actions
-        row4 = QHBoxLayout()
-        btn_dl_missing = QPushButton("Download missing")
-        btn_dl_missing.clicked.connect(self._fetch_download_missing)
-        row4.addWidget(btn_dl_missing)
-        btn_export_missing = QPushButton("Export missing list")
-        btn_export_missing.clicked.connect(self._fetch_export_missing)
-        row4.addWidget(btn_export_missing)
-        row4.addStretch(1)
-        v.addLayout(row4)
-
-        return w
-
-    # ---------- Library tab ----------
-    def _build_library_tab(self):
-        w = QWidget()
-        v = QVBoxLayout(w)
-        v.setContentsMargins(8, 8, 8, 8)
-        v.setSpacing(8)
         row = QHBoxLayout()
-        row.addWidget(QLabel("Folder:"))
-        self.lib_folder_edit = QLineEdit()
-        self.lib_folder_edit.setPlaceholderText("Choose a folder to scan PDFs…")
-        row.addWidget(self.lib_folder_edit, 1)
-        btn_scan = QPushButton("Scan folder")
-        btn_scan.clicked.connect(self._lib_scan)
-        row.addWidget(btn_scan)
-        v.addLayout(row)
-        row2 = QHBoxLayout()
-        row2.addWidget(QLabel("Clusters (k):"))
-        self.lib_k_spin = QSpinBox()
-        self.lib_k_spin.setRange(2, 50)
-        self.lib_k_spin.setValue(4)
-        row2.addWidget(self.lib_k_spin)
-        btn_clib = QPushButton("Cluster library (by title)")
-        btn_clib.clicked.connect(self._cluster_library)
-        row2.addWidget(btn_clib)
-        row2.addStretch(1)
-        v.addLayout(row2)
-        self.lib_model = DownloadResultsModel(self)
-        self.lib_table = QTableView()
-        self.lib_table.setModel(self.lib_model)
-        self.lib_table.setSelectionBehavior(QTableView.SelectRows)
-        self.lib_table.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
-        self.lib_table.horizontalHeader().setStretchLastSection(True)
-        v.addWidget(self.lib_table, 1)
-        return w
-
-    # ---------- Clusters tab ----------
-    def _build_clusters_tab(self):
-        w = QWidget()
-        v = QVBoxLayout(w)
-        v.setContentsMargins(8, 8, 8, 8)
-        v.setSpacing(8)
-        row = QHBoxLayout()
-        row.addWidget(QLabel("Number of clusters (k):"))
-        self.cluster_k_spin = QSpinBox()
-        self.cluster_k_spin.setRange(2, 50)
-        self.cluster_k_spin.setValue(4)
-        row.addWidget(self.cluster_k_spin)
-        btn_cluster = QPushButton("Cluster current Fetch list (by title + abstract)")
-        btn_cluster.clicked.connect(self._run_clustering)
-        row.addWidget(btn_cluster)
+        btn_dl = QPushButton("Download missing")
+        btn_dl.setObjectName("primary")
+        btn_dl.clicked.connect(self._fetch_download_missing)
+        row.addWidget(btn_dl)
+        btn_export = QPushButton("Export missing list")
+        btn_export.clicked.connect(self._fetch_export_missing)
+        row.addWidget(btn_export)
         row.addStretch(1)
         v.addLayout(row)
-        self.cluster_output = QPlainTextEdit()
-        self.cluster_output.setReadOnly(True)
-        v.addWidget(self.cluster_output, 1)
         return w
 
-    # ---------- Fetch actions ----------
-    def _fetch_browse(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Select reference file", "", "Reference files (*.bib *.ris *.csv *.txt);;All files (*)")
-        if path:
-            self.fetch_file_edit.setText(path)
-            try:
-                recs = parse_reference_file(path)
-                self.fetch_records = recs
-                # init recon rows (no folder scan yet)
-                self.fetch_folder_rows = []
-                self._reconcile_fetch()
-                self.fetch_stats_label.setText(f"Loaded {len(recs)} records from file. Scan a folder to compare.")
-            except Exception as e:
-                QMessageBox.critical(self, "Error", f"Could not parse file:\n{e}")
+    # ---- Topics page
+    def _build_topics_page(self):
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.setContentsMargins(16, 14, 16, 14)
+        v.setSpacing(10)
 
-    def _fetch_load_paste(self):
-        text = self.fetch_paste.toPlainText().strip()
-        if not text:
-            QMessageBox.warning(self, "PaperFetch", "Paste DOIs first.")
+        head = QHBoxLayout()
+        title = QLabel("Topics")
+        title.setObjectName("pageTitle")
+        head.addWidget(title)
+        head.addWidget(QLabel("clusters (k):"))
+        self.cluster_k_spin = QSpinBox()
+        self.cluster_k_spin.setRange(2, 40)
+        self.cluster_k_spin.setValue(4)
+        head.addWidget(self.cluster_k_spin)
+        btn_run = QPushButton("Cluster library")
+        btn_run.setObjectName("primary")
+        btn_run.clicked.connect(self._run_cluster_library)
+        head.addWidget(btn_run)
+        self.cluster_count = QLabel("Not clustered yet")
+        self.cluster_count.setObjectName("muted")
+        head.addWidget(self.cluster_count)
+        head.addStretch(1)
+        v.addLayout(head)
+
+        hsplit = QSplitter(Qt.Horizontal)
+        hsplit.setChildrenCollapsible(False)
+
+        self.cluster_list = QListWidget()
+        self.cluster_list.setObjectName("clusterList")
+        self.cluster_list.setMinimumWidth(200)
+        self.cluster_list.setMaximumWidth(300)
+        self.cluster_list.currentItemChanged.connect(self._on_cluster_selected)
+        hsplit.addWidget(self.cluster_list)
+
+        vsplit = QSplitter(Qt.Vertical)
+        vsplit.setChildrenCollapsible(False)
+        self.diagram = ClusterDiagram(self)
+        self.diagram.setMinimumHeight(180)
+        vsplit.addWidget(self.diagram)
+
+        self.topic_model = LibraryModel(self)
+        self.topic_proxy = QSortFilterProxyModel(self)
+        self.topic_proxy.setSourceModel(self.topic_model)
+        self.topic_proxy.setFilterKeyColumn(-1)
+        self.topic_proxy.setFilterCaseSensitivity(Qt.CaseInsensitive)
+        self.topic_proxy.setSortRole(Qt.UserRole)
+        self.topic_table = QTableView()
+        self.topic_table.setModel(self.topic_proxy)
+        self._style_table(self.topic_table)
+        self.topic_table.setSortingEnabled(True)
+        self.topic_table.doubleClicked.connect(self._on_topic_double_click)
+        self.topic_table.selectionModel().currentChanged.connect(self._on_topic_current)
+        vsplit.addWidget(self.topic_table)
+        vsplit.setSizes([260, 320])
+        hsplit.addWidget(vsplit)
+        hsplit.setStretchFactor(0, 0)
+        hsplit.setStretchFactor(1, 1)
+        v.addWidget(hsplit, 1)
+        return w
+
+    # ---- Details panel
+    def _build_details_panel(self):
+        panel = QFrame()
+        panel.setObjectName("detailPanel")
+        panel.setMinimumWidth(300)
+        panel.setMaximumWidth(430)
+        outer = QVBoxLayout(panel)
+        outer.setContentsMargins(14, 14, 14, 14)
+        outer.setSpacing(8)
+
+        head = QLabel("DETAILS")
+        head.setObjectName("sidebarHead")
+        outer.addWidget(head)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        inner = QWidget()
+        form = QVBoxLayout(inner)
+        form.setContentsMargins(0, 0, 0, 0)
+        form.setSpacing(8)
+
+        self.det_title = QLabel("No paper selected")
+        self.det_title.setObjectName("detailTitle")
+        self.det_title.setWordWrap(True)
+        tf = QFont()
+        tf.setPointSize(tf.pointSize() + 2)
+        tf.setBold(True)
+        self.det_title.setFont(tf)
+        form.addWidget(self.det_title)
+
+        self.det_authors = QLabel("")
+        self.det_authors.setWordWrap(True)
+        form.addWidget(self.det_authors)
+
+        self.det_meta = QLabel("")
+        self.det_meta.setObjectName("muted")
+        self.det_meta.setWordWrap(True)
+        form.addWidget(self.det_meta)
+
+        self.det_status = QLabel("")
+        form.addWidget(self.det_status)
+
+        form.addWidget(self._detail_caption("DOI"))
+        self.det_doi = QLabel("—")
+        self.det_doi.setWordWrap(True)
+        self.det_doi.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        form.addWidget(self.det_doi)
+
+        form.addWidget(self._detail_caption("File"))
+        self.det_file = QLabel("—")
+        self.det_file.setWordWrap(True)
+        self.det_file.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        form.addWidget(self.det_file)
+
+        form.addWidget(self._detail_caption("Abstract"))
+        self.det_abstract = QLabel("—")
+        self.det_abstract.setWordWrap(True)
+        self.det_abstract.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        form.addWidget(self.det_abstract)
+
+        form.addStretch(1)
+
+        btns = QVBoxLayout()
+        self.btn_open_pdf = QPushButton("📄  Open PDF")
+        self.btn_open_pdf.clicked.connect(self._open_pdf)
+        btns.addWidget(self.btn_open_pdf)
+        self.btn_reveal = QPushButton("📂  Reveal in folder")
+        self.btn_reveal.clicked.connect(self._reveal_pdf)
+        btns.addWidget(self.btn_reveal)
+        self.btn_copy_doi = QPushButton("⧉  Copy DOI")
+        self.btn_copy_doi.clicked.connect(self._copy_doi)
+        btns.addWidget(self.btn_copy_doi)
+        form.addLayout(btns)
+
+        scroll.setWidget(inner)
+        outer.addWidget(scroll, 1)
+        self._clear_details()
+        return panel
+
+    def _detail_caption(self, text):
+        lab = QLabel(text.upper())
+        lab.setObjectName("detailCaption")
+        return lab
+
+    # -------------------------------------------------------------- helpers
+    @staticmethod
+    def _style_table(table):
+        table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        table.setSelectionMode(QAbstractItemView.SingleSelection)
+        table.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+        table.setAlternatingRowColors(True)
+        table.setSortingEnabled(False)
+        table.verticalHeader().setVisible(False)
+        table.setWordWrap(False)
+        hdr = table.horizontalHeader()
+        hdr.setStretchLastSection(False)
+        hdr.setSectionResizeMode(0, QHeaderView.Stretch)
+        for c in range(1, 7):
+            hdr.setSectionResizeMode(c, QHeaderView.ResizeToContents)
+
+    def _refresh_library(self):
+        try:
+            rows = db.get_all_papers()
+        except Exception as e:
+            rows = []
+            self.statusBar().showMessage(f"Database error: {e}", 6000)
+        for r in rows:
+            fp = r.get("file_path_abs") or r.get("file_path") or ""
+            r["_file_display"] = os.path.basename(fp) if fp else ""
+        self.lib_rows = rows
+        self.lib_model.set_results(rows)
+        self.lib_count.setText(f"{len(rows)} paper{'s' if len(rows) != 1 else ''}")
+        self.lib_empty.setVisible(not rows)
+        if not rows:
+            self._clear_details()
+
+    # --------------------------------------------------------------- search
+    def _on_search(self, text):
+        idx = self.stack.currentIndex()
+        if idx == 0:
+            self.lib_proxy.setFilterFixedString(text)
+        elif idx == 2:
+            self.topic_proxy.setFilterFixedString(text)
+
+    def _set_page(self, row):
+        if row < 0:
             return
-        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-        recs = []
-        for ln in lines:
-            doi = clean_doi(ln)
-            if doi:
-                recs.append({"doi": doi})
-        if not recs:
-            QMessageBox.warning(self, "PaperFetch", "No valid DOIs found.")
+        if self.stack.currentIndex() != row:
+            self.stack.setCurrentIndex(row)
+        if self.nav.currentRow() != row:
+            self.nav.setCurrentRow(row)
+        # reset search per page
+        self._on_search(self.search_edit.text())
+        primary = {
+            0: "Scan folder…",
+            1: "Download missing",
+            2: "Cluster library",
+        }.get(row, "")
+        self.primary_btn.setText(primary)
+
+    def _on_primary(self):
+        idx = self.stack.currentIndex()
+        if idx == 0:
+            self._lib_scan()
+        elif idx == 1:
+            self._fetch_download_missing()
+        elif idx == 2:
+            self._run_cluster_library()
+
+    # -------------------------------------------------------------- library
+    def _on_library_current(self, current, _previous=None):
+        if not current.isValid():
+            self._clear_details()
+            return
+        src = self.lib_proxy.mapToSource(current)
+        row = self.lib_model.row_at(src.row())
+        if row:
+            self.show_paper(row)
+
+    def _on_library_double_click(self, index):
+        src = self.lib_proxy.mapToSource(index)
+        row = self.lib_model.row_at(src.row())
+        if row:
+            self._open_file(row.get("file_path_abs") or row.get("file_path") or "")
+
+    def _lib_scan(self):
+        start = self.lib_folder or self.config.download_dir() or PAPER_TANK_DIR
+        folder = QFileDialog.getExistingDirectory(self, "Choose folder to scan for PDFs", start)
+        if not folder:
+            return
+        self.lib_folder = folder
+        try:
+            rows = scan_pdf_folder(folder)
+        except Exception as e:
+            QMessageBox.critical(self, "Scan error", str(e))
+            return
+        self._refresh_library()
+        self.statusBar().showMessage(f"Scanned {len(rows)} PDFs from {folder}; library updated.", 6000)
+
+    # ---------------------------------------------------------------- fetch
+    def _fetch_browse(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Select reference file", "",
+            "Reference files (*.bib *.ris *.csv *.txt);;All files (*)")
+        if not path:
+            return
+        self.fetch_file_edit.setText(path)
+        self.load_doi_list(path)
+
+    def load_doi_list(self, path):
+        """Parse a reference file and load it into the Fetch page (public so
+        the OA finder dialog can feed DOIs in)."""
+        try:
+            recs = parse_reference_file(path)
+        except Exception as e:
+            QMessageBox.critical(self, "Error", f"Could not parse file:\n{e}")
             return
         self.fetch_records = recs
         self.fetch_folder_rows = []
         self._reconcile_fetch()
-        self.fetch_stats_label.setText(f"Loaded {len(recs)} DOIs from paste. Scan a folder to compare.")
+        self.fetch_stats_label.setText(
+            f"Loaded {len(recs)} records. Scan a folder to compare.")
+        self._set_page(1)
+
+    def _fetch_load_paste(self):
+        text = self.fetch_paste.toPlainText().strip()
+        if not text:
+            QMessageBox.warning(self, "Fetcher", "Paste DOIs first.")
+            return
+        recs = []
+        for ln in text.splitlines():
+            doi = clean_doi(ln.strip())
+            if doi:
+                recs.append({"doi": doi})
+        if not recs:
+            QMessageBox.warning(self, "Fetcher", "No valid DOIs found.")
+            return
+        self.fetch_records = recs
+        self.fetch_folder_rows = []
+        self._reconcile_fetch()
+        self.fetch_stats_label.setText(
+            f"Loaded {len(recs)} DOIs. Scan a folder to compare or download missing.")
 
     def _fetch_scan_folder(self):
         start = self.fetch_folder_edit.text().strip() or self.config.download_dir()
@@ -279,19 +691,20 @@ class MainWindow(QMainWindow):
             return
         self.fetch_folder_edit.setText(folder)
         self.fetch_folder = folder
-        rows = scan_pdf_folder(folder)
-        self.fetch_folder_rows = rows
+        try:
+            self.fetch_folder_rows = scan_pdf_folder(folder)
+        except Exception as e:
+            QMessageBox.critical(self, "Scan error", str(e))
+            return
         self._reconcile_fetch()
-        # stats
         downloaded = sum(1 for r in self.fetch_recon if r.get("_match_status") == "downloaded")
         missing = sum(1 for r in self.fetch_recon if r.get("_match_status") == "missing")
         not_in_list = sum(1 for r in self.fetch_recon if r.get("_match_status") == "not_in_list")
-        self.fetch_stats_label.setText(f"Downloaded: {downloaded} | Missing: {missing} | PDFs not in list: {not_in_list}")
+        self.fetch_stats_label.setText(
+            f"Downloaded: {downloaded}  |  Missing: {missing}  |  Not in list: {not_in_list}")
 
     def _reconcile_fetch(self):
-        # build lookup from folder rows
-        doi_map = {}
-        title_map = {}
+        doi_map, title_map = {}, {}
         for r in self.fetch_folder_rows:
             doi = _normalize_doi(r.get("doi"))
             if doi:
@@ -299,9 +712,7 @@ class MainWindow(QMainWindow):
             t = _norm_title(r.get("title"))
             if t:
                 title_map[t] = r
-        recon = []
-        # from records
-        matched_paths = set()
+        recon, matched_paths = [], set()
         for rec in self.fetch_records:
             doi = _normalize_doi(extract_record_doi(rec) or rec.get("doi") or "")
             title = rec.get("title") or rec.get("TI") or rec.get("T1") or rec.get("Title") or ""
@@ -310,10 +721,9 @@ class MainWindow(QMainWindow):
                 "authors": rec.get("authors") or rec.get("author") or "",
                 "doi": doi,
                 "publisher": detect_publisher_from_doi(doi) if doi else "Unknown",
-                "status": "missing",
-                "detail": "not found in folder",
-                "file": None,
-                "location": "",
+                "status": "skipped",
+                "detail": "Missing (not on disk)",
+                "file": None, "location": "",
                 "open_access": None,
                 "_match_status": "missing",
                 "_rec": rec,
@@ -325,14 +735,13 @@ class MainWindow(QMainWindow):
                 found = title_map[_norm_title(title)]
             if found:
                 row["status"] = "downloaded"
-                row["detail"] = "found on disk"
+                row["detail"] = "Found on disk"
                 row["file"] = found.get("file")
                 row["location"] = found.get("location") or found.get("file") or ""
                 row["_match_status"] = "downloaded"
                 if found.get("file"):
                     matched_paths.add(found.get("file"))
             recon.append(row)
-        # add PDFs not in list
         for r in self.fetch_folder_rows:
             if r.get("file") and r.get("file") not in matched_paths:
                 recon.append({
@@ -340,8 +749,8 @@ class MainWindow(QMainWindow):
                     "authors": "",
                     "doi": r.get("doi") or "",
                     "publisher": r.get("publisher") or "Unknown",
-                    "status": "not_in_list",
-                    "detail": "on disk, not in your list",
+                    "status": "stopped",
+                    "detail": "On disk (not in list)",
                     "file": r.get("file"),
                     "location": r.get("location") or r.get("file") or "",
                     "open_access": None,
@@ -349,7 +758,6 @@ class MainWindow(QMainWindow):
                     "_rec": None,
                 })
         self.fetch_recon = recon
-        # show in model (map status to display)
         display_rows = []
         for r in recon:
             dr = dict(r)
@@ -365,13 +773,46 @@ class MainWindow(QMainWindow):
             display_rows.append(dr)
         self.fetch_model.set_results(display_rows)
 
+    def _on_fetch_current(self, current, _previous=None):
+        if not current.isValid():
+            return
+        row = self.fetch_model._rows[current.row()] if 0 <= current.row() < len(self.fetch_model._rows) else None
+        if row:
+            self.show_paper(row)
+
+    def _fetch_export_missing(self):
+        missing = [r for r in self.fetch_recon if r.get("_match_status") == "missing"]
+        if not missing:
+            QMessageBox.information(self, "Fetcher", "No missing papers to export.")
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Export missing list", "missing_papers.csv",
+            "CSV (*.csv);;Text (*.txt)")
+        if not path:
+            return
+        try:
+            if path.lower().endswith(".txt"):
+                with open(path, "w", encoding="utf-8") as f:
+                    for r in missing:
+                        f.write(f"{r.get('doi') or ''}\t{r.get('title') or ''}\n")
+            else:
+                with open(path, "w", encoding="utf-8", newline="") as f:
+                    wtr = csv.writer(f)
+                    wtr.writerow(["doi", "title", "authors"])
+                    for r in missing:
+                        wtr.writerow([r.get("doi") or "", r.get("title") or "", r.get("authors") or ""])
+            QMessageBox.information(self, "Fetcher", f"Exported {len(missing)} missing papers to:\n{path}")
+        except Exception as e:
+            QMessageBox.critical(self, "Error", f"Could not export:\n{e}")
+
     def _fetch_download_missing(self):
         if self.busy_lock.locked():
-            QMessageBox.information(self, "PaperFetch", "A download is already running.")
+            QMessageBox.information(self, "Fetcher", "A download is already running.")
             return
-        missing = [r["_rec"] for r in self.fetch_recon if r.get("_match_status") == "missing" and r.get("_rec")]
+        missing = [r["_rec"] for r in self.fetch_recon
+                   if r.get("_match_status") == "missing" and r.get("_rec")]
         if not missing:
-            QMessageBox.information(self, "PaperFetch", "No missing papers to download.")
+            QMessageBox.information(self, "Fetcher", "No missing papers to download.")
             return
         self._save_settings(silent=True)
         self.busy_lock.acquire()
@@ -381,164 +822,213 @@ class MainWindow(QMainWindow):
             worker.signals.log.connect(self.log)
             worker.signals.finished.connect(lambda s: self._on_fetch_bulk_done(s))
             worker.signals.failed.connect(self._on_worker_error)
-            worker.start()
             self.progress.setVisible(True)
             self.progress.setRange(0, len(missing))
             self.progress.setValue(0)
             worker.signals.progress.connect(lambda c, t: self.progress.setValue(c))
+            worker.start()
         except Exception as e:
             self.busy_lock.release()
             QMessageBox.critical(self, "Error", str(e))
 
-    def _fetch_export_missing(self):
-        missing = [r for r in self.fetch_recon if r.get("_match_status") == "missing"]
-        if not missing:
-            QMessageBox.information(self, "PaperFetch", "No missing papers to export.")
-            return
-        path, _ = QFileDialog.getSaveFileName(self, "Export missing list", "missing_papers.csv", "CSV (*.csv);;Text (*.txt)")
-        if not path:
-            return
-        try:
-            if path.lower().endswith(".txt"):
-                with open(path, "w", encoding="utf-8") as f:
-                    for r in missing:
-                        doi = r.get("doi") or ""
-                        title = r.get("title") or ""
-                        f.write(f"{doi}\t{title}\n")
-            else:
-                with open(path, "w", encoding="utf-8", newline="") as f:
-                    wtr = csv.writer(f)
-                    wtr.writerow(["doi", "title", "authors"])
-                    for r in missing:
-                        wtr.writerow([r.get("doi") or "", r.get("title") or "", r.get("authors") or ""])
-            QMessageBox.information(self, "PaperFetch", f"Exported {len(missing)} missing papers to:\n{path}")
-        except Exception as e:
-            QMessageBox.critical(self, "Error", f"Could not export:\n{e}")
-
     def _on_fetch_bulk_done(self, summary):
         self.busy_lock.release()
         self.progress.setVisible(False)
-        msg = f"Downloaded: {summary.get('downloaded',0)}, Failed: {summary.get('failed',0)}"
+        msg = f"Downloaded: {summary.get('downloaded', 0)}, Failed: {summary.get('failed', 0)}"
         if self.fetch_folder:
             self.fetch_folder_rows = scan_pdf_folder(self.fetch_folder)
             self._reconcile_fetch()
             msg += "\nFolder re-scanned; table updated."
+        self._refresh_library()
         QMessageBox.information(self, "Done", msg)
-        self.statusBar().showMessage("Download finished; list re-scanned.", 5000)
+        self.statusBar().showMessage("Download finished; library refreshed.", 5000)
 
     def _on_worker_error(self, msg):
-        self.busy_lock.release()
+        if self.busy_lock.locked():
+            self.busy_lock.release()
         self.progress.setVisible(False)
         QMessageBox.critical(self, "Error", msg)
 
-    # ---------- Library actions ----------
-    def _lib_scan(self):
-        start = self.lib_folder_edit.text().strip() or self.config.download_dir()
-        folder = QFileDialog.getExistingDirectory(self, "Choose folder", start)
-        if not folder:
-            return
-        self.lib_folder_edit.setText(folder)
-        self.lib_folder = folder
-        rows = scan_pdf_folder(folder)
-        self.lib_rows = rows
-        self.lib_model.set_results(rows)
-        self.statusBar().showMessage(f"Scanned {len(rows)} PDFs from {folder}", 5000)
-
-    # ---------- Clusters actions ----------
-    def _run_clustering(self):
+    # --------------------------------------------------------------- topics
+    def _run_cluster_library(self):
         if not HAVE_SKLEARN:
-            QMessageBox.warning(self, "PaperFetch", "sklearn/numpy not installed. Cannot cluster.")
+            QMessageBox.warning(self, "Fetcher", "scikit-learn/numpy not installed. Cannot cluster.")
             return
-        records = self.fetch_records
-        if not records:
-            QMessageBox.warning(self, "PaperFetch", "Load a list in Fetch tab first (or paste DOIs).")
+        rows = db.get_all_papers()
+        if len(rows) < 2:
+            QMessageBox.information(
+                self, "Fetcher",
+                "Need at least 2 papers in the library. Scan a folder or download some first.")
+            return
+        texts, used_rows = [], []
+        for r in rows:
+            parts = [r.get("title") or "", r.get("abstract") or "", r.get("keywords") or ""]
+            txt = " ".join(p for p in parts if p).strip()
+            if len(txt) < 4:
+                continue
+            texts.append(txt)
+            used_rows.append(r)
+        if len(texts) < 2:
+            QMessageBox.information(self, "Fetcher", "Not enough title/abstract text to cluster.")
             return
         k = self.cluster_k_spin.value()
-        texts = []
-        valid_idxs = []
-        for i, rec in enumerate(records):
-            title = rec.get("title") or rec.get("TI") or rec.get("T1") or rec.get("Title") or ""
-            abstract = rec.get("abstract") or rec.get("Abstract") or rec.get("AB") or ""
-            txt = (title + " " + abstract).strip()
-            if len(txt) < 10:
-                txt = title.strip()
-            if not txt:
-                continue
-            texts.append(txt)
-            valid_idxs.append(i)
-        self._do_cluster(texts, valid_idxs, records, k, source_label="Fetch list")
+        result = cluster_texts(texts, k)
+        if not result:
+            QMessageBox.critical(self, "Clustering error", "Clustering failed (check scikit-learn).")
+            return
+        self._cluster_result = result
+        self._cluster_rows = used_rows
+        self._cluster_texts = texts
+        self._populate_cluster_list()
+        self._plot_clusters()
+        self.cluster_count.setText(
+            f"{len(used_rows)} papers · k={result['k']} · title + abstract + keywords")
+        self.statusBar().showMessage("Library clustered.", 4000)
 
-    def _cluster_library(self):
-        if not HAVE_SKLEARN:
-            QMessageBox.warning(self, "PaperFetch", "sklearn/numpy not installed. Cannot cluster.")
-            return
-        if not self.lib_rows:
-            QMessageBox.warning(self, "PaperFetch", "Scan a folder in Library tab first.")
-            return
-        k = self.lib_k_spin.value()
-        texts = []
-        valid_idxs = []
-        for i, r in enumerate(self.lib_rows):
-            title = r.get("title") or ""
-            txt = title.strip()
-            if not txt:
-                continue
-            texts.append(txt)
-            valid_idxs.append(i)
-        self._do_cluster(texts, valid_idxs, self.lib_rows, k, source_label="Library (titles)")
+    def _populate_cluster_list(self):
+        self.cluster_list.blockSignals(True)
+        self.cluster_list.clear()
+        result = self._cluster_result
+        if result:
+            for cid in range(result["k"]):
+                count = sum(1 for lab in result["labels"] if lab == cid)
+                label = cluster_label(result.get("top_terms"), cid)
+                item = QListWidgetItem(f"{label}\n{count} papers")
+                item.setData(Qt.UserRole, cid)
+                color = QColor(CLUSTER_COLORS[cid % len(CLUSTER_COLORS)])
+                item.setForeground(color)
+                self.cluster_list.addItem(item)
+        self.cluster_list.blockSignals(False)
+        if self.cluster_list.count():
+            self.cluster_list.setCurrentRow(0)
 
-    def _do_cluster(self, texts, valid_idxs, source_rows, k, source_label=""):
-        if len(texts) < 2:
-            QMessageBox.warning(self, "PaperFetch", "Not enough text to cluster.")
-            return
-        k = min(k, len(texts))
-        try:
-            vec = TfidfVectorizer(stop_words="english", max_features=5000)
-            X = vec.fit_transform(texts)
-            km = KMeans(n_clusters=k, random_state=42, n_init=10)
-            labels = km.fit_predict(X)
-        except Exception as e:
-            QMessageBox.critical(self, "Clustering error", str(e))
-            return
-        # get top terms per cluster (mutual/representative terms)
-        try:
-            terms = vec.get_feature_names_out()
-            centroids = km.cluster_centers_
-        except Exception:
-            terms, centroids = [], None
-        groups = defaultdict(list)
-        for idx_in_texts, lab in enumerate(labels):
-            src_i = valid_idxs[idx_in_texts]
-            row = source_rows[src_i]
-            title = row.get("title") or "(no title)"
-            doi = row.get("doi") or ""
-            groups[int(lab)].append((title, doi))
-        out_lines = [f"Clustered {len(texts)} papers ({source_label}) into k={k} groups:\n"]
-        for lab in sorted(groups.keys()):
-            # top terms
-            top_terms = []
-            if centroids is not None and len(terms) > 0:
-                center = centroids[lab]
-                top_idx = center.argsort()[::-1][:6]
-                top_terms = [terms[j] for j in top_idx if center[j] > 0]
-            label_str = ", ".join(top_terms) if top_terms else f"Cluster {lab+1}"
-            out_lines.append(f"\n=== {label_str} ({len(groups[lab])} papers) ===")
-            for title, doi in groups[lab][:30]:
-                out_lines.append(f"- {title}  [{doi}]")
-            if len(groups[lab]) > 30:
-                out_lines.append(f"... and {len(groups[lab])-30} more")
-        self.cluster_output.setPlainText("\n".join(out_lines))
-        self.tabs.setCurrentIndex(2)
+    def _plot_clusters(self):
+        dark = self.config.get("theme", "light") == "dark"
+        self.diagram.set_theme(dark)
+        self.diagram.plot(self._cluster_result, self._cluster_rows,
+                          title="Library topics (TF-IDF + k-means)")
 
-    # ---------- common ----------
+    def _on_cluster_selected(self, current, _previous=None):
+        if not current or not self._cluster_result:
+            self.topic_model.set_results([])
+            return
+        cid = current.data(Qt.UserRole)
+        result = self._cluster_result
+        members = []
+        for i, lab in enumerate(result["labels"]):
+            if lab == cid and i < len(self._cluster_rows):
+                row = dict(self._cluster_rows[i])
+                members.append(row)
+        for r in members:
+            fp = r.get("file_path_abs") or r.get("file_path") or ""
+            r["_file_display"] = os.path.basename(fp) if fp else ""
+        self.topic_model.set_results(members)
+        label = cluster_label(result.get("top_terms"), cid)
+        terms = result.get("top_terms", {}).get(cid, [])
+        self.show_cluster(label, terms, len(members))
+        # keep search filter applied to the new topic rows
+        self.topic_proxy.setFilterFixedString(self.search_edit.text())
+
+    def _on_topic_current(self, current, _previous=None):
+        if not current.isValid():
+            return
+        src = self.topic_proxy.mapToSource(current)
+        row = self.topic_model.row_at(src.row())
+        if row:
+            self.show_paper(row)
+
+    def _on_topic_double_click(self, index):
+        src = self.topic_proxy.mapToSource(index)
+        row = self.topic_model.row_at(src.row())
+        if row:
+            self._open_file(row.get("file_path_abs") or row.get("file_path") or "")
+
+    # -------------------------------------------------------------- details
+    def show_paper(self, row):
+        title = row.get("title") or "Untitled"
+        authors = row.get("authors") or ""
+        year = str(row.get("year") or "")
+        journal = row.get("journal") or row.get("publisher") or ""
+        meta = "  ·  ".join(p for p in [year, journal] if p)
+        status = str(row.get("status") or row.get("_match_status") or "")
+        doi = row.get("doi") or ""
+        file_path = (row.get("file_path_abs") or row.get("file_path")
+                     or row.get("file") or row.get("location") or "")
+        abstract = row.get("abstract") or ""
+        if not abstract and row.get("_match_status"):
+            abstract = row.get("detail") or ""
+
+        self.det_title.setText(title)
+        self.det_authors.setText(authors or "—")
+        self.det_meta.setText(meta or "—")
+        self.det_status.setText(status.capitalize() if status else "—")
+        self.det_doi.setText(doi or "—")
+        self.det_file.setText(file_path or "—")
+        self.det_abstract.setText(abstract or "—")
+        self._det_file = file_path if os.path.isfile(file_path or "") else ""
+        self._det_doi = doi
+        has_file = bool(self._det_file)
+        self.btn_open_pdf.setEnabled(has_file)
+        self.btn_reveal.setEnabled(bool(file_path) and os.path.exists(file_path or ""))
+        self.btn_copy_doi.setEnabled(bool(doi))
+
+    def show_cluster(self, label, terms, count):
+        self.det_title.setText(label)
+        self.det_authors.setText(f"{count} papers in this cluster")
+        self.det_meta.setText("Representative (mutual) terms")
+        self.det_status.setText("")
+        self.det_doi.setText("—")
+        self.det_file.setText("—")
+        self.det_abstract.setText(", ".join(terms) if terms else "—")
+        self._det_file = ""
+        self._det_doi = ""
+        self.btn_open_pdf.setEnabled(False)
+        self.btn_reveal.setEnabled(False)
+        self.btn_copy_doi.setEnabled(False)
+
+    def _clear_details(self):
+        self.det_title.setText("No paper selected")
+        self.det_authors.setText("")
+        self.det_meta.setText("")
+        self.det_status.setText("")
+        self.det_doi.setText("—")
+        self.det_file.setText("—")
+        self.det_abstract.setText("Select a row to see its details here.")
+        self._det_file = ""
+        self._det_doi = ""
+        self.btn_open_pdf.setEnabled(False)
+        self.btn_reveal.setEnabled(False)
+        self.btn_copy_doi.setEnabled(False)
+
+    def _open_pdf(self):
+        if self._det_file and os.path.isfile(self._det_file):
+            self._open_file(self._det_file)
+
+    def _reveal_pdf(self):
+        path = self.det_file.text()
+        if path and os.path.exists(path):
+            reveal_in_filemanager(path)
+
+    def _copy_doi(self):
+        if self._det_doi:
+            QApplication.clipboard().setText(self._det_doi)
+            self.statusBar().showMessage(f"Copied DOI: {self._det_doi}", 3000)
+
+    @staticmethod
+    def _open_file(path):
+        if path and os.path.exists(path):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+    # --------------------------------------------------------------- common
     def log(self, msg):
         try:
-            self.statusBar().showMessage(str(msg)[:120], 4000)
+            self.statusBar().showMessage(str(msg)[:140], 4000)
         except Exception:
             pass
 
     def _pick_dir(self):
-        folder = QFileDialog.getExistingDirectory(self, "Choose download folder", self.config.download_dir())
+        folder = QFileDialog.getExistingDirectory(
+            self, "Choose download folder", self.config.download_dir())
         if folder:
             try:
                 self.settings_dlg.set_download_dir.setText(folder)
@@ -546,7 +1036,7 @@ class MainWindow(QMainWindow):
                 pass
 
     def _check_mirrors(self):
-        self.statusBar().showMessage("Mirror check not available in this simplified UI.", 4000)
+        self.statusBar().showMessage("Mirror health check is not wired into this layout yet.", 4000)
 
     def _open_settings(self):
         self.settings_dlg.show()
@@ -558,36 +1048,78 @@ class MainWindow(QMainWindow):
         self.config["theme"] = theme
         self.config.save()
         self._apply_theme(theme)
-        self.theme_btn.setText("Light" if theme == "dark" else "Dark")
+        self._plot_clusters()
 
     def _apply_theme(self, theme):
         app = QApplication.instance()
-        if theme == "dark":
-            dark = {
-                "QWidget": "background: #20242e; color: #e8ecf4;",
-                "QLineEdit, QPlainTextEdit, QSpinBox": "background: #171a22; color: #e8ecf4; border: 1px solid #3a4150; border-radius: 4px; padding: 3px;",
-                "QPushButton": "background: #2d3546; color: #e8ecf4; border: 1px solid #3a4150; border-radius: 5px; padding: 5px 10px;",
-                "QPushButton:hover": "background: #39445a;",
-                "QTableView": "background: #171a22; alternate-background-color: #1d212b; color: #e8ecf4;",
-                "QHeaderView::section": "background: #2d3546; color: #e8ecf4; border: none; padding: 4px;",
-                "QTabWidget::pane": "border: 1px solid #3a4150;",
-                "QTabBar::tab": "background: #2d3546; color: #e8ecf4; padding: 6px 12px;",
-                "QTabBar::tab:selected": "background: #39445a;",
-            }
-            app.setStyleSheet("\n".join(f"{k} {{ {v} }}" for k, v in dark.items()))
+        if app is None:
+            return
+        dark = theme == "dark"
+        if dark:
+            css = """
+            QMainWindow, QWidget { background: #22262f; color: #e6eaf2; }
+            QFrame#topBar { background: #1b1f27; border-bottom: 1px solid #2f3542; }
+            QLabel#subtitle { color: #8f99ab; }
+            QLabel#muted { color: #8f99ab; }
+            QLabel#sidebarHead { color: #7d8798; font-size: 10px; font-weight: 600; letter-spacing: 1px; }
+            QFrame#sidebar { background: #1a1d24; border-right: 1px solid #2f3542; }
+            QListWidget#navList { background: transparent; border: none; outline: 0; color: #c8cfdb; }
+            QListWidget#navList::item { padding: 11px 12px; border-radius: 7px; margin: 2px 6px; }
+            QListWidget#navList::item:selected { background: #2f6fbf; color: #ffffff; }
+            QListWidget#navList::item:hover { background: #262c36; }
+            QFrame#detailPanel { background: #1c2028; border-left: 1px solid #2f3542; }
+            QLabel#detailTitle { color: #ffffff; }
+            QLabel#detailCaption { color: #7d8798; font-size: 10px; font-weight: 600; letter-spacing: 1px; }
+            QLabel#pageTitle { font-size: 20px; font-weight: 700; }
+            QFrame#card { background: #1c2028; border: 1px solid #2f3542; border-radius: 8px; }
+            QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox { background: #171a21; color: #e6eaf2; border: 1px solid #363d4b; border-radius: 6px; padding: 5px 7px; }
+            QPushButton { background: #2c333f; color: #e6eaf2; border: 1px solid #3a4250; border-radius: 6px; padding: 6px 12px; }
+            QPushButton:hover { background: #374050; }
+            QPushButton:disabled { color: #6b7280; background: #232832; }
+            QPushButton#primary { background: #2f6fbf; border-color: #2f6fbf; color: #ffffff; font-weight: 600; }
+            QPushButton#primary:hover { background: #3a7ed2; }
+            QTableView { background: #1b1f27; alternate-background-color: #20242d; color: #e6eaf2; gridline-color: #2b313c; selection-background-color: #2f6fbf; selection-color: #ffffff; border: 1px solid #2f3542; border-radius: 6px; }
+            QHeaderView::section { background: #262c36; color: #cdd5e2; border: none; padding: 7px 6px; font-weight: 600; }
+            QListWidget#clusterList { background: #1b1f27; border: 1px solid #2f3542; border-radius: 6px; outline: 0; }
+            QListWidget#clusterList::item { padding: 8px; border-bottom: 1px solid #262c36; }
+            QListWidget#clusterList::item:selected { background: #2f6fbf; color: #ffffff; }
+            QScrollArea { background: transparent; }
+            QStatusBar { background: #1b1f27; color: #aab3c2; }
+            QSplitter::handle { background: #2f3542; }
+            """
         else:
-            light = {
-                "QWidget": "background: #f5f6f8; color: #20242e;",
-                "QLineEdit, QPlainTextEdit, QSpinBox": "background: #ffffff; color: #20242e; border: 1px solid #c3cad6; border-radius: 4px; padding: 3px;",
-                "QPushButton": "background: #e8ecf4; color: #20242e; border: 1px solid #c3cad6; border-radius: 5px; padding: 5px 10px;",
-                "QPushButton:hover": "background: #d7deeb;",
-                "QTableView": "background: #ffffff; alternate-background-color: #f1f3f7; color: #20242e;",
-                "QHeaderView::section": "background: #e8ecf4; color: #20242e; border: none; padding: 4px;",
-                "QTabWidget::pane": "border: 1px solid #c3cad6;",
-                "QTabBar::tab": "background: #e8ecf4; color: #20242e; padding: 6px 12px;",
-                "QTabBar::tab:selected": "background: #d7deeb;",
-            }
-            app.setStyleSheet("\n".join(f"{k} {{ {v} }}" for k, v in light.items()))
+            css = """
+            QMainWindow, QWidget { background: #f7f8fa; color: #1e2430; }
+            QFrame#topBar { background: #ffffff; border-bottom: 1px solid #dde2ea; }
+            QLabel#subtitle { color: #6b7484; }
+            QLabel#muted { color: #6b7484; }
+            QLabel#sidebarHead { color: #8a93a3; font-size: 10px; font-weight: 600; letter-spacing: 1px; }
+            QFrame#sidebar { background: #eef1f5; border-right: 1px solid #dde2ea; }
+            QListWidget#navList { background: transparent; border: none; outline: 0; color: #2b3444; }
+            QListWidget#navList::item { padding: 11px 12px; border-radius: 7px; margin: 2px 6px; }
+            QListWidget#navList::item:selected { background: #2f6fbf; color: #ffffff; }
+            QListWidget#navList::item:hover { background: #e2e8f0; }
+            QFrame#detailPanel { background: #f0f2f6; border-left: 1px solid #dde2ea; }
+            QLabel#detailTitle { color: #10151d; }
+            QLabel#detailCaption { color: #8a93a3; font-size: 10px; font-weight: 600; letter-spacing: 1px; }
+            QLabel#pageTitle { font-size: 20px; font-weight: 700; }
+            QFrame#card { background: #ffffff; border: 1px solid #dde2ea; border-radius: 8px; }
+            QLineEdit, QPlainTextEdit, QTextEdit, QSpinBox { background: #ffffff; color: #1e2430; border: 1px solid #cbd3df; border-radius: 6px; padding: 5px 7px; }
+            QPushButton { background: #eef1f5; color: #1e2430; border: 1px solid #cbd3df; border-radius: 6px; padding: 6px 12px; }
+            QPushButton:hover { background: #e2e8f0; }
+            QPushButton:disabled { color: #a3abb8; }
+            QPushButton#primary { background: #2f6fbf; border-color: #2f6fbf; color: #ffffff; font-weight: 600; }
+            QPushButton#primary:hover { background: #3a7ed2; }
+            QTableView { background: #ffffff; alternate-background-color: #f3f5f8; color: #1e2430; gridline-color: #e4e9f0; selection-background-color: #2f6fbf; selection-color: #ffffff; border: 1px solid #dde2ea; border-radius: 6px; }
+            QHeaderView::section { background: #e9edf3; color: #3a4453; border: none; padding: 7px 6px; font-weight: 600; }
+            QListWidget#clusterList { background: #ffffff; border: 1px solid #dde2ea; border-radius: 6px; outline: 0; }
+            QListWidget#clusterList::item { padding: 8px; border-bottom: 1px solid #e9edf3; }
+            QListWidget#clusterList::item:selected { background: #2f6fbf; color: #ffffff; }
+            QScrollArea { background: transparent; }
+            QStatusBar { background: #ffffff; color: #4a5464; }
+            QSplitter::handle { background: #dde2ea; }
+            """
+        app.setStyleSheet(css)
 
     def _save_settings(self, silent=False):
         dlg = self.settings_dlg

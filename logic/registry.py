@@ -1,64 +1,59 @@
-"""Persistent download registry (downloads.json)."""
-
+"""Persistent download registry backed by SQLite (lib/papers.db)."""
 import os
-import json
-import time
-
 from .doi import clean_doi
-from .system import user_config_dir
+from . import db
 
-def download_registry_path():
-    """Absolute path of the persistent downloads.json registry file."""
-    return os.path.join(user_config_dir(), "downloads.json")
 
 def load_download_registry():
-    """Return the persistent {doi_lower: info} map of everything downloaded."""
-    try:
-        with open(download_registry_path(), "r", encoding="utf-8") as f:
-            reg = json.load(f)
-        return reg if isinstance(reg, dict) else {}
-    except Exception:
-        return {}
+    """Return dict-like mapping doi_lower -> {path, title, registered} for compatibility."""
+    papers = db.get_all_papers()
+    reg = {}
+    for p in papers:
+        doi = (p.get("doi") or "").strip().lower()
+        if not doi:
+            continue
+        fp = p.get("file_path_abs") or ""
+        if fp and not os.path.exists(fp):
+            continue
+        reg[doi] = {
+            "path": fp,
+            "title": p.get("title") or "",
+            "registered": p.get("added_at") or "",
+        }
+    return reg
+
 
 def save_download_registry(reg):
-    """Persist the registry atomically (write tmp, then rename) so a crash
-    mid-write can never corrupt the file. Failures are silent."""
-    try:
-        p = download_registry_path()
-        os.makedirs(os.path.dirname(p), exist_ok=True)
-        tmp = p + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(reg, f, indent=2)
-        os.replace(tmp, p)
-    except Exception:
-        pass
+    """No-op for SQLite backend (kept for compatibility)."""
+    pass
 
-def register_download(doi, path, title=""):
-    """Record one downloaded paper so it is never fetched again."""
-    doi = clean_doi(doi)
-    if not doi:
+
+def register_download(doi, path, title="", authors="", year="", journal="", abstract="", keywords="", status="downloaded", source_folder=""):
+    doi_c = clean_doi(doi)
+    if not doi_c:
         return
-    reg = load_download_registry()
-    reg[doi.lower()] = {
-        "path": os.path.abspath(path),
-        "title": title or "",
-        "registered": time.strftime("%Y-%m-%d %H:%M:%S"),
-    }
-    save_download_registry(reg)
+    db.upsert_paper(
+        doi=doi_c,
+        title=title or "",
+        authors=authors or "",
+        year=year or "",
+        journal=journal or "",
+        abstract=abstract or "",
+        keywords=keywords or "",
+        file_path=path or "",
+        status=status,
+        source_folder=source_folder or "",
+    )
+
 
 def registry_with_existing_files():
-    """The persistent registry pruned of entries whose file no longer exists on
-    disk (deleted/moved); the pruning is persisted too. Callers use this so a
-    paper is only treated as already-downloaded if its file is actually there."""
-    reg = load_download_registry()
-    stale = [k for k, v in reg.items()
-             if not (isinstance(v, dict) and v.get("path")
-                     and os.path.exists(os.path.abspath(str(v.get("path")))))]
-    if stale:
-        for k in stale:
-            reg.pop(k, None)
-        save_download_registry(reg)
-    return reg
+    return load_download_registry()
+
+
+def download_registry_path():
+    """Return DB path for info."""
+    from .config import LIB_DIR
+    return os.path.join(LIB_DIR, "papers.db")
 
 
 __all__ = ['download_registry_path', 'load_download_registry', 'register_download', 'registry_with_existing_files', 'save_download_registry']
