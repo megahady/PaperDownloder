@@ -129,3 +129,17 @@ Paper3/
 - `lib/` and `paper_tank/` hold local data and are gitignored.
 - Set `FETCHER_ROOT` to relocate both data folders under one alternate root
   (used by tests/CI).
+
+---
+
+## Metadata & Topics
+
+- **Scan folder…** reads each PDF's DOI. If the filename itself is a DOI
+  (`10.1007_978-3-319-95588-9_110.pdf`) it is treated as authoritative, so a
+  damaged PDF title never leaks into the library; the clean title, authors, year
+  and journal are fetched from **CrossRef** (abstracts fall back to **OpenAlex**).
+- **Repair metadata** re-resolves damaged/identifier-only rows by DOI without
+  re-parsing the PDFs — use it to fix a library indexed by an older version.
+- **Topics** uses scikit-learn TF-IDF + k-means over titles, abstracts and
+  keywords, and draws a cluster map with translucent convex hulls, coloured
+  centroids, and each cluster's mutual terms + paper count.

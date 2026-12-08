@@ -43,14 +43,14 @@ except Exception:  # pragma: no cover
 
 from logic.config import DEFAULT_UNPAYWALL_EMAIL, PAPER_TANK_DIR
 from logic import db
-from logic.pdf import scan_pdf_folder
+from logic.pdf import scan_pdf_folder, _title_looks_damaged
 from logic.doi import clean_doi, extract_record_doi
 from logic.parsers import detect_publisher_from_doi, parse_reference_file
 from logic.cluster import HAVE_SKLEARN, cluster_texts, cluster_label
 from logic.system import open_url, reveal_in_filemanager, __version__
 from .models import DownloadResultsModel, LibraryModel
 from .dialogs import SettingsDialog
-from .workers import BulkWorker
+from .workers import BulkWorker, MetadataRefreshWorker, ScanWorker
 
 
 CLUSTER_COLORS = [
@@ -69,20 +69,53 @@ def _norm_title(s):
     return re.sub(r"[^a-z0-9 ]+", " ", (s or "").lower()).strip()
 
 
+def _hull_polygon(points):
+    """Closed convex hull of 2-D points, with an ellipse fallback for tiny or
+    degenerate groups (so every cluster gets a pleasant soft boundary)."""
+    pts = [(float(x), float(y)) for x, y in points if x is not None and y is not None]
+    if len(pts) >= 3:
+        try:
+            import numpy as np
+            from scipy.spatial import ConvexHull
+            arr = np.asarray(pts, dtype=float)
+            if not np.allclose(arr, arr[0]):
+                hull = ConvexHull(arr)
+                poly = arr[hull.vertices].tolist()
+                if len(poly) >= 3:
+                    return poly
+        except Exception:
+            pass
+    if not pts:
+        return []
+    import math
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    cx, cy = sum(xs) / len(xs), sum(ys) / len(ys)
+    rx = max(1e-6, (max(xs) - min(xs)) / 2.0) + 0.04
+    ry = max(1e-6, (max(ys) - min(ys)) / 2.0) + 0.04
+    n = 48
+    return [[cx + rx * math.cos(2 * math.pi * i / n),
+             cy + ry * math.sin(2 * math.pi * i / n)] for i in range(n)]
+
+
 class ClusterDiagram(QWidget):
-    """Cluster scatter diagram (matplotlib when available, text fallback)."""
+    """Cluster map (matplotlib when available, text fallback).
+
+    A polished scatter: each topic cluster gets a translucent convex hull, a
+    coloured centroid marker and a label showing its mutual terms + paper count.
+    """
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._have_mpl = False
-        self._dark = True
+        self._dark = False
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         if HAVE_MATPLOTLIB:
             try:
-                self.fig = Figure(figsize=(5, 2.8))
+                self.fig = Figure(figsize=(5.4, 3.0))
                 self.canvas = FigureCanvas(self.fig)
-                self.canvas.setMinimumHeight(210)
+                self.canvas.setMinimumHeight(220)
                 self.canvas.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
                 lay.addWidget(self.canvas)
                 self._have_mpl = True
@@ -103,16 +136,28 @@ class ClusterDiagram(QWidget):
         labels = result.get("labels") or []
         coords = result.get("coords") or []
         k = result.get("k") or 0
+        if not coords:
+            self.clear("No coordinates to plot.")
+            return
         if not self._have_mpl:
             self._plot_text(result, rows)
             return
-        bg = "#1b1f27" if self._dark else "#ffffff"
-        fg = "#d6dbe6" if self._dark else "#20242e"
+
+        bg = "#0f141c" if self._dark else "#ffffff"
+        fg = "#dce3ef" if self._dark else "#1b2230"
+        grid = "#263041" if self._dark else "#e9edf4"
+        point_edge = "#0f141c" if self._dark else "#ffffff"
+        hull_alpha = 0.20 if self._dark else 0.12
+        label_fill = "#0b1119" if self._dark else "#111827"
+
         self.fig.clear()
         self.fig.patch.set_facecolor(bg)
         ax = self.fig.add_subplot(111)
         ax.set_facecolor(bg)
-        means = {}
+        ax.set_axisbelow(True)
+        ax.grid(True, color=grid, linewidth=0.7, alpha=0.9, linestyle="-")
+
+        all_x, all_y = [], []
         for cid in range(k):
             pts = [(coords[i][0], coords[i][1])
                    for i, lab in enumerate(labels) if lab == cid and i < len(coords)]
@@ -120,21 +165,52 @@ class ClusterDiagram(QWidget):
                 continue
             xs = [p[0] for p in pts]
             ys = [p[1] for p in pts]
+            all_x.extend(xs)
+            all_y.extend(ys)
             color = CLUSTER_COLORS[cid % len(CLUSTER_COLORS)]
-            ax.scatter(xs, ys, s=26, color=color, alpha=0.85, edgecolors="white", linewidths=0.4)
-            means[cid] = (sum(xs) / len(xs), sum(ys) / len(ys), color)
-        for cid, (mx, my, color) in means.items():
-            label = cluster_label(result.get("top_terms"), cid, max_terms=3)
-            ax.text(mx, my, label, fontsize=7.5, fontweight="bold",
-                    color=fg, ha="center", va="center",
-                    bbox=dict(boxstyle="round,pad=0.25", fc=color, ec="none", alpha=0.75))
+
+            poly = _hull_polygon(pts)
+            if len(poly) >= 3:
+                px = [p[0] for p in poly] + [poly[0][0]]
+                py = [p[1] for p in poly] + [poly[0][1]]
+                ax.fill(px, py, color=color, alpha=hull_alpha, zorder=1, linewidth=0)
+                ax.plot(px, py, color=color, alpha=0.55, linewidth=1.2, zorder=2)
+
+            ax.scatter(xs, ys, s=34, color=color, alpha=0.92,
+                       edgecolors=point_edge, linewidths=0.7, zorder=3)
+
+            cx, cy = sum(xs) / len(xs), sum(ys) / len(ys)
+            n = len(pts)
+            ax.scatter([cx], [cy], marker="X", s=170, color=color,
+                       edgecolors=point_edge, linewidths=1.5, zorder=5)
+            short = cluster_label(result.get("top_terms"), cid, max_terms=2)
+            ax.annotate(f"{short}   ·   {n}",
+                        xy=(cx, cy), xytext=(0, 15), textcoords="offset points",
+                        ha="center", va="bottom",
+                        fontsize=7.2 if k <= 10 else 6.4, fontweight="bold",
+                        color="#ffffff", zorder=6,
+                        bbox=dict(boxstyle="round,pad=0.34", fc=label_fill,
+                                  ec=color, lw=1.3, alpha=0.94))
+
+        if all_x and all_y:
+            span_x = (max(all_x) - min(all_x)) or 1.0
+            span_y = (max(all_y) - min(all_y)) or 1.0
+            ax.set_xlim(min(all_x) - span_x * 0.12, max(all_x) + span_x * 0.12)
+            ax.set_ylim(min(all_y) - span_y * 0.16, max(all_y) + span_y * 0.16)
+
         ax.set_xticks([])
         ax.set_yticks([])
         for spine in ax.spines.values():
-            spine.set_color(fg)
+            spine.set_visible(False)
+        ax.tick_params(length=0)
+
         if title:
-            ax.set_title(title, fontsize=9, color=fg)
-        self.fig.tight_layout()
+            ax.set_title(title, fontsize=9.5, color=fg, pad=10, fontweight="bold")
+        ax.text(0.012, 0.985, f"{len(coords)} papers  ·  {k} clusters",
+                transform=ax.transAxes, ha="left", va="top",
+                fontsize=7, color=fg, alpha=0.55)
+
+        self.fig.subplots_adjust(left=0.03, right=0.985, top=0.90, bottom=0.04)
         self.canvas.draw_idle()
 
     def _plot_text(self, result, rows):
@@ -164,6 +240,8 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f"Fetcher {__version__}")
         self.resize(1280, 820)
         self.worker = None
+        self._scan_worker = None
+        self._refresh_worker = None
         self.busy_lock = threading.Lock()
         self.settings_dlg = SettingsDialog(config, self)
 
@@ -307,6 +385,10 @@ class MainWindow(QMainWindow):
         btn_refresh = QPushButton("Refresh")
         btn_refresh.clicked.connect(self._refresh_library)
         head.addWidget(btn_refresh)
+        btn_meta = QPushButton("Repair metadata")
+        btn_meta.setToolTip("Re-fetch titles/authors/year for damaged or identifier-only titles (by DOI)")
+        btn_meta.clicked.connect(self._lib_refresh_metadata)
+        head.addWidget(btn_meta)
         btn_scan = QPushButton("Scan folder…")
         btn_scan.clicked.connect(self._lib_scan)
         head.addWidget(btn_scan)
@@ -631,18 +713,87 @@ class MainWindow(QMainWindow):
             self._open_file(row.get("file_path_abs") or row.get("file_path") or "")
 
     def _lib_scan(self):
+        if self._scan_worker is not None and self._scan_worker.isRunning():
+            QMessageBox.information(self, "Fetcher", "A scan is already running.")
+            return
         start = self.lib_folder or self.config.download_dir() or PAPER_TANK_DIR
         folder = QFileDialog.getExistingDirectory(self, "Choose folder to scan for PDFs", start)
         if not folder:
             return
         self.lib_folder = folder
-        try:
-            rows = scan_pdf_folder(folder)
-        except Exception as e:
-            QMessageBox.critical(self, "Scan error", str(e))
-            return
+        self.progress.setVisible(True)
+        self.progress.setRange(0, 0)  # indeterminate until the first file
+        self.primary_btn.setEnabled(False)
+        self.statusBar().showMessage(f"Scanning {folder}…", 0)
+        worker = ScanWorker(folder, enrich=True, parent=self)
+        self._scan_worker = worker
+        worker.progress.connect(self._on_scan_progress)
+        worker.scanned.connect(lambda rows, f=folder: self._on_scan_done(rows, f))
+        worker.failed.connect(self._on_scan_failed)
+        worker.start()
+
+    def _on_scan_progress(self, done, total, message):
+        if total > 0:
+            self.progress.setRange(0, total)
+            self.progress.setValue(min(done, total))
+        self.statusBar().showMessage(message, 3000)
+
+    def _on_scan_done(self, rows, folder):
+        self.progress.setVisible(False)
+        self.progress.setRange(0, 100)
+        self.primary_btn.setEnabled(True)
         self._refresh_library()
-        self.statusBar().showMessage(f"Scanned {len(rows)} PDFs from {folder}; library updated.", 6000)
+        self.statusBar().showMessage(
+            f"Scanned {len(rows)} PDFs from {folder}; metadata resolved by DOI.", 7000)
+
+    def _on_scan_failed(self, message):
+        self.progress.setVisible(False)
+        self.progress.setRange(0, 100)
+        self.primary_btn.setEnabled(True)
+        QMessageBox.critical(self, "Error", message)
+        self.statusBar().showMessage("Operation failed.", 5000)
+
+    def _lib_refresh_metadata(self):
+        if self._refresh_worker is not None and self._refresh_worker.isRunning():
+            QMessageBox.information(self, "Fetcher", "A metadata repair is already running.")
+            return
+        if not self.lib_rows:
+            QMessageBox.information(self, "Fetcher", "The library is empty.")
+            return
+        damaged = [r for r in self.lib_rows
+                   if r.get("doi") and _title_looks_damaged(
+                       r.get("title") or "", r.get("file_path") or "")]
+        if not damaged:
+            QMessageBox.information(
+                self, "Fetcher",
+                "No damaged titles found. Use “Scan folder…” to fully enrich the library.")
+            return
+        resp = QMessageBox.question(
+            self, "Repair metadata",
+            f"Re-fetch clean titles/authors/year for {len(damaged)} damaged or "
+            "identifier-only papers by DOI (CrossRef/OpenAlex)?\n\n"
+            "This needs an internet connection.",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+        if resp != QMessageBox.Yes:
+            return
+        self.progress.setVisible(True)
+        self.progress.setRange(0, 0)
+        self.primary_btn.setEnabled(False)
+        self.statusBar().showMessage("Repairing metadata by DOI…", 0)
+        worker = MetadataRefreshWorker(only_damaged=True, parent=self)
+        self._refresh_worker = worker
+        worker.progress.connect(self._on_scan_progress)
+        worker.done.connect(self._on_metadata_refreshed)
+        worker.failed.connect(self._on_scan_failed)
+        worker.start()
+
+    def _on_metadata_refreshed(self, updated):
+        self.progress.setVisible(False)
+        self.progress.setRange(0, 100)
+        self.primary_btn.setEnabled(True)
+        self._refresh_library()
+        self.statusBar().showMessage(
+            f"Repaired metadata for {updated} papers by DOI.", 7000)
 
     def _lib_clear(self):
         """Empty the library catalog after confirmation (files stay on disk)."""
@@ -727,7 +878,7 @@ class MainWindow(QMainWindow):
         self.fetch_folder_edit.setText(folder)
         self.fetch_folder = folder
         try:
-            self.fetch_folder_rows = scan_pdf_folder(folder)
+            self.fetch_folder_rows = scan_pdf_folder(folder, enrich=False)
         except Exception as e:
             QMessageBox.critical(self, "Scan error", str(e))
             return
@@ -871,7 +1022,7 @@ class MainWindow(QMainWindow):
         self.progress.setVisible(False)
         msg = f"Downloaded: {summary.get('downloaded', 0)}, Failed: {summary.get('failed', 0)}"
         if self.fetch_folder:
-            self.fetch_folder_rows = scan_pdf_folder(self.fetch_folder)
+            self.fetch_folder_rows = scan_pdf_folder(self.fetch_folder, enrich=False)
             self._reconcile_fetch()
             msg += "\nFolder re-scanned; table updated."
         self._refresh_library()

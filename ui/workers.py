@@ -102,6 +102,64 @@ class TitleEnrichWorker(QThread):
         finally:
             self.finished_all.emit()
 
+class ScanWorker(QThread):
+    """Scan a folder for PDFs off the UI thread.
+
+    Emits progress while reading files and resolving DOI metadata online, then
+    the resulting row list. Keeps the window responsive during network lookups.
+    """
+
+    progress = pyqtSignal(int, int, str)
+    scanned = pyqtSignal(list)
+    failed = pyqtSignal(str)
+
+    def __init__(self, folder, enrich=True, parent=None):
+        """Store the folder to scan and whether to resolve metadata online."""
+        super().__init__(parent)
+        self.folder = folder
+        self.enrich = bool(enrich)
+
+    def run(self):
+        """Run the scan, forwarding progress and emitting the rows."""
+        try:
+            from logic.pdf import scan_pdf_folder
+
+            def report(done, total, message):
+                self.progress.emit(int(done), int(total), str(message))
+
+            rows = scan_pdf_folder(self.folder, enrich=self.enrich, progress=report)
+            self.scanned.emit(rows)
+        except Exception as e:
+            self.failed.emit(str(e) + "\n" + traceback.format_exc())
+
+
+class MetadataRefreshWorker(QThread):
+    """Re-resolve every library DOI's metadata online, off the UI thread."""
+
+    progress = pyqtSignal(int, int, str)
+    done = pyqtSignal(int)
+    failed = pyqtSignal(str)
+
+    def __init__(self, only_damaged=False, parent=None):
+        """Store whether to restrict the refresh to damaged titles."""
+        super().__init__(parent)
+        self.only_damaged = bool(only_damaged)
+
+    def run(self):
+        """Resolve DOIs via CrossRef and report how many rows were updated."""
+        try:
+            from logic.pdf import refresh_library_metadata
+
+            def report(done, total, message):
+                self.progress.emit(int(done), int(total), str(message))
+
+            updated = refresh_library_metadata(
+                progress=report, only_damaged=self.only_damaged)
+            self.done.emit(updated)
+        except Exception as e:
+            self.failed.emit(str(e) + "\n" + traceback.format_exc())
+
+
 class BulkWorker(QThread):
     """Runs the whole list download (classify → order → download) off the UI
     thread, emitting progress/log/result signals for the table and charts.
@@ -310,5 +368,5 @@ class MirrorCheckWorker(QThread):
         self.finished_all.emit(payload)
 
 
-__all__ = ['BulkWorker', 'FinderWorker', 'MirrorCheckWorker', 'SingleWorker',
-           'TitleEnrichWorker']
+__all__ = ['BulkWorker', 'FinderWorker', 'MetadataRefreshWorker', 'MirrorCheckWorker',
+           'ScanWorker', 'SingleWorker', 'TitleEnrichWorker']

@@ -417,47 +417,253 @@ def extract_pdf_meta(path, data=None):
             sources["bytes_page"] = bp
     return doi, _choose_local_title(sources)
 
-def scan_pdf_folder(folder):
-    """Walk *folder* for PDFs, register into DB, return result rows."""
+def _filename_stem_title(fn):
+    """Readable title from a descriptive filename, or "" when the name is
+    really a DOI/identifier — in that case the caller resolves it online."""
+    stem = os.path.splitext(os.path.basename(fn or ""))[0].strip()
+    if not stem:
+        return ""
+    if find_doi_from_text(stem) or clean_doi(stem):
+        return ""
+    title = re.sub(r"[_]+", " ", stem)
+    title = re.sub(r"\s+", " ", title).strip(" .-_")
+    if len(title) < 5 or not re.search(r"[A-Za-z]{3}", title):
+        return ""
+    return title
+
+
+def _title_looks_damaged(title, fn=""):
+    """True when a title is empty, DOI-like, a browser/challenge tab title, or
+    just the raw file name."""
+    t = (title or "").strip()
+    if not t:
+        return True
+    stem = os.path.splitext(os.path.basename(fn or ""))[0]
+    if _pdf_doi_in_text(t) or re.match(r"^10\.\d{4,9}/", t):
+        return True
+    if stem and t.lower() == stem.lower():
+        return True
+    low = t.lower()
+    tacky = ("client challenge", "just a moment", "attention required",
+             "access denied", "are you a robot", "are you a human",
+             "verify you are human", "enable javascript", "request blocked",
+             "403 forbidden", "page not found", "captcha", "robot check")
+    if any(phrase in low for phrase in tacky):
+        return True
+    # Browser tab titles look like "Article | Journal Site".
+    if " | " in t:
+        return True
+    # Identifier-ish: no spaces plus an underscore/slash and a digit.
+    if " " not in t and re.search(r"[_/]", t) and re.search(r"\d", t):
+        return True
+    return len(t) < 8
+
+
+def _best_title(*candidates, fn=""):
+    """Pick the first non-damaged title; fall back to any non-empty one."""
+    for cand in candidates:
+        cand = (cand or "").strip()
+        if cand and not _title_looks_damaged(cand, fn):
+            return cand
+    for cand in candidates:
+        cand = (cand or "").strip()
+        if cand:
+            return cand
+    return ""
+
+
+def _needs_online(existing, fn):
+    """Whether a catalog row is thin/damaged enough to justify a lookup."""
+    if not existing:
+        return True
+    if _title_looks_damaged(existing.get("title"), fn):
+        return True
+    return not (existing.get("authors") or existing.get("year") or existing.get("journal"))
+
+
+def _fetch_metadata_many(dois, progress=None, done_offset=0, total=0, max_workers=5):
+    """Resolve DOIs to clean metadata concurrently. Returns {lower_doi: record}."""
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    from .crossref import crossref_record_by_doi
+
+    unique = list(dict.fromkeys(clean_doi(d).lower() for d in dois if clean_doi(d)))
+    out = {}
+    if not unique:
+        return out
+    done = 0
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        futures = {pool.submit(crossref_record_by_doi, d): d for d in unique}
+        for fut in as_completed(futures):
+            done += 1
+            requested = futures[fut]
+            try:
+                rec = fut.result()
+            except Exception:
+                rec = None
+            if rec:
+                key = clean_doi(requested).lower()
+                out[key] = rec
+                canon = clean_doi(rec.get("doi") or "")
+                if canon:
+                    out[canon.lower()] = rec
+            if progress:
+                progress(done_offset + done, total,
+                         f"Fetching metadata {done}/{len(unique)}")
+    return out
+
+
+def scan_pdf_folder(folder, enrich=True, progress=None):
+    """Walk *folder* for PDFs, register clean metadata into the DB, return rows.
+
+    Priority: when a filename **is** a DOI (e.g. ``10.1007_978-...-110.pdf``),
+    that DOI is trusted and its bibliographic record is fetched online (CrossRef,
+    with an OpenAlex abstract fallback) instead of trusting damaged PDF titles.
+    ``enrich=False`` gives a fast, offline scan for folder comparison.
+    """
     from .registry import register_download
+
     folder = os.path.abspath(folder)
     if not os.path.isdir(folder):
         return []
-    rows = []
+
+    paths = []
     for dirpath, dirnames, filenames in os.walk(folder):
         dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
         for fn in sorted(filenames):
-            if not fn.lower().endswith(".pdf"):
-                continue
-            path = os.path.abspath(os.path.join(dirpath, fn))
+            if fn.lower().endswith(".pdf"):
+                paths.append(os.path.abspath(os.path.join(dirpath, fn)))
+
+    total_files = len(paths)
+    prepared = []
+    for i, path in enumerate(paths):
+        fn = os.path.basename(path)
+        try:
+            size = os.path.getsize(path)
+        except Exception:
+            size = 0
+        data = read_pdf_head(path)
+        name_doi = find_doi_from_text(fn)
+        local_doi, local_title = extract_pdf_meta(path, data)
+        doi = name_doi or local_doi          # filename DOI is authoritative
+        candidates = list(dict.fromkeys(d for d in (name_doi, local_doi) if d))
+        existing = None
+        if doi:
             try:
-                size = os.path.getsize(path)
+                from .db import get_paper_by_doi
+                existing = get_paper_by_doi(doi)
             except Exception:
-                size = 0
-            data = read_pdf_head(path)
-            DOI_FROM_NAME = find_doi_from_text(fn)
-            doi, title = extract_pdf_meta(path, data)
-            doi = DOI_FROM_NAME or doi
-            title = title or os.path.splitext(fn)[0]
-            if doi:
-                try:
-                    register_download(doi=doi, path=path, title=title, status="downloaded", source_folder=folder)
-                except Exception:
-                    pass
-            rows.append({
-                "title": title,
-                "authors": "",
-                "doi": doi or "",
-                "publisher": detect_publisher_from_doi(doi) if doi else "Unknown",
-                "status": "downloaded",
-                "detail": "found on disk",
-                "file": path,
-                "location": path,
-                "captcha": False,
-                "open_access": None,
-                "size": size,
-            })
+                existing = None
+        prepared.append({
+            "path": path, "filename": fn, "size": size,
+            "doi": doi, "candidates": candidates,
+            "local_title": (local_title or "").strip(),
+            "existing": existing,
+        })
+        if progress:
+            progress(i + 1, total_files, f"Reading {fn}")
+
+    # Decide which DOIs still need an online lookup (damaged/thin rows only).
+    meta_by_doi = {}
+    if enrich:
+        to_fetch = []
+        for item in prepared:
+            if not item["candidates"]:
+                continue
+            if _needs_online(item["existing"], item["filename"]):
+                to_fetch.extend(item["candidates"])
+        unique = list(dict.fromkeys(clean_doi(d).lower() for d in to_fetch if clean_doi(d)))
+        if unique:
+            meta_by_doi = _fetch_metadata_many(
+                unique, progress=progress, done_offset=total_files,
+                total=total_files + len(unique))
+
+    rows = []
+    for item in prepared:
+        fn = item["filename"]
+        meta = None
+        for cand in item["candidates"] or ([item["doi"]] if item["doi"] else []):
+            meta = meta_by_doi.get(clean_doi(cand).lower())
+            if meta:
+                break
+        doi = (meta or {}).get("doi") or item["doi"] or ""
+        existing_title = (item["existing"] or {}).get("title") or ""
+        title = _best_title(
+            (meta or {}).get("title"),
+            existing_title,
+            item["local_title"],
+            _filename_stem_title(fn),
+            fn=fn,
+        )
+        fields = {
+            "authors": (meta or {}).get("authors") or (item["existing"] or {}).get("authors") or "",
+            "year": (meta or {}).get("year") or (item["existing"] or {}).get("year") or "",
+            "journal": (meta or {}).get("journal") or (item["existing"] or {}).get("journal") or "",
+            "abstract": (meta or {}).get("abstract") or (item["existing"] or {}).get("abstract") or "",
+            "keywords": (meta or {}).get("keywords") or (item["existing"] or {}).get("keywords") or "",
+        }
+        if doi:
+            try:
+                register_download(doi=doi, path=item["path"], title=title,
+                                  status="downloaded", source_folder=folder, **fields)
+            except Exception:
+                pass
+        rows.append({
+            "title": title,
+            "authors": fields["authors"],
+            "year": fields["year"],
+            "journal": fields["journal"],
+            "abstract": fields["abstract"],
+            "keywords": fields["keywords"],
+            "doi": doi,
+            "publisher": detect_publisher_from_doi(doi) if doi else "Unknown",
+            "status": "downloaded",
+            "detail": "found on disk",
+            "file": item["path"],
+            "location": item["path"],
+            "captcha": False,
+            "open_access": None,
+            "size": item["size"],
+        })
     return rows
 
 
-__all__ = ['_choose_local_title', '_first_page_title_from_text', '_norm_title', '_pdf_byte_doi', '_pdf_docinfo_title', '_pdf_doi_in_text', '_pdf_extract_parser', '_pdf_extract_via_fitz', '_pdf_extract_via_pypdf', '_pdf_first_page_title', '_pdf_unescape', '_plausible_title', '_titles_equivalent', 'extract_pdf_doi', 'extract_pdf_meta', 'extract_pdf_title', 'extract_pdf_titles', 'read_pdf_head', 'scan_pdf_folder']
+def refresh_library_metadata(progress=None, only_damaged=False, max_workers=5):
+    """Re-resolve catalog rows online by DOI and update their metadata.
+
+    Useful for repairing a library indexed before DOI-aware scanning (titles
+    like "Client Challenge" or raw DOIs). Returns the number of rows updated.
+    """
+    from .db import get_all_papers
+    from .registry import register_download
+
+    papers = [p for p in get_all_papers() if (p.get("doi") or "").strip()]
+    if only_damaged:
+        papers = [p for p in papers
+                  if _title_looks_damaged(p.get("title"),
+                                          p.get("file_path") or "")]
+    dois = list(dict.fromkeys(clean_doi(p["doi"]).lower() for p in papers))
+    if not dois:
+        return 0
+    meta_by_doi = _fetch_metadata_many(
+        dois, progress=progress, total=len(dois), max_workers=max_workers)
+    updated = 0
+    for p in papers:
+        rec = meta_by_doi.get(clean_doi(p.get("doi") or "").lower())
+        if not rec:
+            continue
+        path = p.get("file_path_abs") or p.get("file_path") or ""
+        try:
+            register_download(
+                doi=p["doi"], path=path,
+                title=rec.get("title") or "", authors=rec.get("authors") or "",
+                year=rec.get("year") or "", journal=rec.get("journal") or "",
+                abstract=rec.get("abstract") or "", keywords=rec.get("keywords") or "",
+                status=p.get("status") or "downloaded",
+                source_folder=p.get("source_folder") or "")
+            updated += 1
+        except Exception:
+            pass
+    return updated
+
+
+__all__ = ['_best_title', '_choose_local_title', '_fetch_metadata_many', '_filename_stem_title', '_first_page_title_from_text', '_needs_online', '_norm_title', '_pdf_byte_doi', '_pdf_docinfo_title', '_pdf_doi_in_text', '_pdf_extract_parser', '_pdf_extract_via_fitz', '_pdf_extract_via_pypdf', '_pdf_first_page_title', '_pdf_unescape', '_plausible_title', '_title_looks_damaged', '_titles_equivalent', 'extract_pdf_doi', 'extract_pdf_meta', 'extract_pdf_title', 'extract_pdf_titles', 'read_pdf_head', 'refresh_library_metadata', 'scan_pdf_folder']
