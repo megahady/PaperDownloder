@@ -101,3 +101,31 @@ The application starts with the `Fetcher.py` script, which serves as the entry p
 1. **Install Dependencies**:
    ```bash
    pip install PyQt5
+   ```
+
+2. **Start the app** (from this `PaperFetch/` directory):
+   ```bash
+   python3.13 Fetcher.py
+   ```
+
+---
+
+## Project Layout & Storage
+
+```
+Paper3/
+├─ paper_tank/          ← downloaded PDFs (created on first run)
+└─ PaperFetch/          ← this application
+    ├─ lib/             ← SQLite catalog (papers.db) + access logs
+    ├─ logic/           ← Qt-free engine, parsers, SQLite, clustering
+    ├─ ui/              ← PyQt5 windows, dialogs, models, workers
+    ├─ Fetcher.py       ← entry point
+    └─ README.md
+```
+
+- PDFs are saved to `paper_tank/` **beside** the app.
+- The library catalog lives in `lib/papers.db`; `file_path` values are stored
+  **relative to the project root** (`Paper3/`), so the library is portable.
+- `lib/` and `paper_tank/` hold local data and are gitignored.
+- Set `FETCHER_ROOT` to relocate both data folders under one alternate root
+  (used by tests/CI).

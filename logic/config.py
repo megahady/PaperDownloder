@@ -9,16 +9,26 @@ from .system import user_config_dir, user_downloads_dir
 
 DEFAULT_UNPAYWALL_EMAIL = "paperfetch.user@gmail.com"
 
-# Code/project root: .../Paper3 (three levels up: logic -> PaperFetch -> archive -> Paper3).
-# Override with the FETCHER_ROOT environment variable when running from a
-# different layout. paper_tank/ holds PDFs, lib/ holds the SQLite database.
+# Code layout:
+#   <project>/paper_tank/          PDFs (project root)
+#   <project>/PaperFetch/          application (this package)
+#       |- lib/                    SQLite catalog (papers.db)
+#       |- logic/
+#       |- ui/
+#       |- Fetcher.py
+#       |- README.md
+# The catalog stores file paths relative to the project root. Set FETCHER_ROOT
+# to relocate both paper_tank/ and lib/ under one alternate root (tests/CI).
+APP_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 _env_root = os.environ.get("FETCHER_ROOT")
 if _env_root:
     CODE_ROOT = os.path.abspath(os.path.expanduser(_env_root))
+    PAPER_TANK_DIR = os.path.join(CODE_ROOT, 'paper_tank')
+    LIB_DIR = os.path.join(CODE_ROOT, 'lib')
 else:
-    CODE_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', '..'))
-PAPER_TANK_DIR = os.path.join(CODE_ROOT, 'paper_tank')
-LIB_DIR = os.path.join(CODE_ROOT, 'lib')
+    CODE_ROOT = os.path.dirname(APP_ROOT)              # project root (Paper3)
+    PAPER_TANK_DIR = os.path.join(CODE_ROOT, 'paper_tank')
+    LIB_DIR = os.path.join(APP_ROOT, 'lib')            # PaperFetch/lib
 
 DEFAULT_CONFIG = {
     "download_dir": "",
@@ -110,8 +120,13 @@ class Config:
         user picked in Settings is respected."""
         d = self.data.get("download_dir") or ""
         legacy = os.path.join(user_downloads_dir(), "paperfetch")
-        if d and os.path.abspath(os.path.expanduser(d)) == os.path.abspath(legacy):
-            d = ""  # stale default from the pre-paper_tank versions
+        if d:
+            abs_d = os.path.abspath(os.path.expanduser(d))
+            if abs_d == os.path.abspath(legacy):
+                d = ""  # stale default from the pre-paper_tank versions
+            elif os.path.basename(abs_d) == "paper_tank" and \
+                    abs_d != os.path.abspath(PAPER_TANK_DIR):
+                d = ""  # stale paper_tank left at an old/incorrect root
         if d:
             try:
                 os.makedirs(d, exist_ok=True)
@@ -163,4 +178,4 @@ class Config:
         return random.uniform(lo, hi)
 
 
-__all__ = ['Config', 'DEFAULT_CONFIG', 'DEFAULT_UNPAYWALL_EMAIL', 'CODE_ROOT', 'PAPER_TANK_DIR', 'LIB_DIR']
+__all__ = ['Config', 'DEFAULT_CONFIG', 'DEFAULT_UNPAYWALL_EMAIL', 'APP_ROOT', 'CODE_ROOT', 'PAPER_TANK_DIR', 'LIB_DIR']
