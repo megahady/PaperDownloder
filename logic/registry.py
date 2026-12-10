@@ -28,7 +28,7 @@ def save_download_registry(reg):
     pass
 
 
-def register_download(doi, path, title="", authors="", year="", journal="", abstract="", keywords="", status="downloaded", source_folder=""):
+def register_download(doi, path, title="", authors="", year="", journal="", abstract="", keywords="", work_type="", status="downloaded", source_folder=""):
     doi_c = clean_doi(doi)
     if not doi_c:
         return
@@ -40,6 +40,7 @@ def register_download(doi, path, title="", authors="", year="", journal="", abst
         journal=journal or "",
         abstract=abstract or "",
         keywords=keywords or "",
+        work_type=work_type or "",
         file_path=path or "",
         status=status,
         source_folder=source_folder or "",

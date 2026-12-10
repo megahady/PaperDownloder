@@ -113,11 +113,13 @@ class ScanWorker(QThread):
     scanned = pyqtSignal(list)
     failed = pyqtSignal(str)
 
-    def __init__(self, folder, enrich=True, parent=None):
-        """Store the folder to scan and whether to resolve metadata online."""
+    def __init__(self, folder, enrich=True, rename_to_doi=False, parent=None):
+        """Store the folder to scan, whether to resolve metadata online, and
+        whether identified PDFs should be renamed to their DOI."""
         super().__init__(parent)
         self.folder = folder
         self.enrich = bool(enrich)
+        self.rename_to_doi = bool(rename_to_doi)
 
     def run(self):
         """Run the scan, forwarding progress and emitting the rows."""
@@ -127,7 +129,9 @@ class ScanWorker(QThread):
             def report(done, total, message):
                 self.progress.emit(int(done), int(total), str(message))
 
-            rows = scan_pdf_folder(self.folder, enrich=self.enrich, progress=report)
+            rows = scan_pdf_folder(
+                self.folder, enrich=self.enrich, progress=report,
+                rename_to_doi=self.rename_to_doi)
             self.scanned.emit(rows)
         except Exception as e:
             self.failed.emit(str(e) + "\n" + traceback.format_exc())
@@ -156,6 +160,70 @@ class MetadataRefreshWorker(QThread):
             updated = refresh_library_metadata(
                 progress=report, only_damaged=self.only_damaged)
             self.done.emit(updated)
+        except Exception as e:
+            self.failed.emit(str(e) + "\n" + traceback.format_exc())
+
+
+class KeywordAnalysisWorker(QThread):
+    """Run deep keyword analysis over the library (or a subset) off the UI thread."""
+
+    progress = pyqtSignal(int, int, str)
+    done = pyqtSignal(dict)
+    failed = pyqtSignal(str)
+
+    def __init__(self, rows=None, parent=None):
+        """Store the rows to analyze (defaults to the whole catalog)."""
+        super().__init__(parent)
+        self.rows = list(rows or [])
+        self.stop_requested = False
+
+    def request_stop(self):
+        """Ask the analysis loop to stop before the next paper."""
+        self.stop_requested = True
+
+    def run(self):
+        """Analyze and persist keywords, then emit a summary dict."""
+        try:
+            from logic.keywords import analyze_papers
+            from logic import db
+
+            rows = self.rows or db.get_all_papers()
+
+            def report(done, total, message):
+                self.progress.emit(int(done), int(total), str(message))
+
+            summary = analyze_papers(rows, progress=report,
+                                     stop=lambda: self.stop_requested)
+            self.done.emit(summary)
+        except Exception as e:
+            self.failed.emit(str(e) + "\n" + traceback.format_exc())
+
+
+class VisualAbstractWorker(QThread):
+    """Search for and download one journal paper's graphical abstract."""
+
+    progress = pyqtSignal(int, int, str)
+    done = pyqtSignal(dict)
+    failed = pyqtSignal(str)
+
+    def __init__(self, row, download_dir, config=None, parent=None):
+        """Store the paper row, where visual abstracts live, and app config."""
+        super().__init__(parent)
+        self.row = dict(row or {})
+        self.download_dir = download_dir
+        self.config = config
+
+    def run(self):
+        """Run the best-effort lookup and emit the result dict."""
+        try:
+            from logic.visual_abstract import download_visual_abstract
+            from logic.http import HTTPClient
+
+            http = HTTPClient(self.config) if self.config is not None else None
+            result = download_visual_abstract(
+                self.row, self.download_dir, http=http,
+                progress=lambda msg: self.progress.emit(0, 0, str(msg)))
+            self.done.emit(result)
         except Exception as e:
             self.failed.emit(str(e) + "\n" + traceback.format_exc())
 
@@ -368,5 +436,53 @@ class MirrorCheckWorker(QThread):
         self.finished_all.emit(payload)
 
 
-__all__ = ['BulkWorker', 'FinderWorker', 'MetadataRefreshWorker', 'MirrorCheckWorker',
-           'ScanWorker', 'SingleWorker', 'TitleEnrichWorker']
+class AIAnalysisWorker(QThread):
+    """Send a library task to an OpenAI-compatible model off the UI thread."""
+
+    log = pyqtSignal(str)
+    progress = pyqtSignal(int, int, str)
+    row_updated = pyqtSignal(object, str)
+    done = pyqtSignal(dict)
+    failed = pyqtSignal(str)
+
+    def __init__(self, records, client, batch_size=12, max_keywords=12,
+                 instructions="", apply=True, parent=None):
+        """Store the prepared records + client + task options."""
+        super().__init__(parent)
+        self.records = list(records or [])
+        self.client = client
+        self.batch_size = int(batch_size)
+        self.max_keywords = int(max_keywords)
+        self.instructions = instructions or ""
+        self.apply = bool(apply)
+        self.stop_requested = False
+
+    def request_stop(self):
+        """Ask the batch loop to stop before the next paper."""
+        self.stop_requested = True
+
+    def run(self):
+        """Run keyword refinement and emit progress, updates and a summary."""
+        try:
+            from logic.ai import refine_keywords
+
+            def report(done, total, message):
+                self.progress.emit(int(done), int(total), str(message))
+
+            def update(record, keywords, changed):
+                if changed:
+                    self.row_updated.emit(record.get("id"), keywords)
+
+            summary = refine_keywords(
+                self.records, self.client, batch_size=self.batch_size,
+                max_keywords=self.max_keywords, instructions=self.instructions,
+                apply=self.apply, progress=report,
+                stop=lambda: self.stop_requested, on_update=update)
+            self.done.emit(summary)
+        except Exception as e:
+            self.failed.emit(str(e) + "\n" + traceback.format_exc())
+
+
+__all__ = ['AIAnalysisWorker', 'BulkWorker', 'FinderWorker', 'MetadataRefreshWorker',
+           'MirrorCheckWorker', 'ScanWorker', 'SingleWorker', 'TitleEnrichWorker',
+           'KeywordAnalysisWorker', 'VisualAbstractWorker']

@@ -1,0 +1,24 @@
+# Optional dependencies — install the ones that match the features you use.
+# The app degrades gracefully when these are missing.
+
+# PDF metadata, first-page reading and deep keyword extraction
+PyMuPDF>=1.24
+PyPDF2>=3.0
+
+# Topic clustering (TF-IDF + k-means) and 2-D projection
+scikit-learn>=1.4
+numpy>=1.26
+scipy>=1.11
+
+# Topic map rendering (a text summary is shown without it)
+matplotlib>=3.8
+
+# Browser-assisted retrieval
+beautifulsoup4>=4.12
+selenium>=4.18
+
+# TLS impersonation for stubborn endpoints
+curl_cffi>=0.7
+
+# OS-standard config and download directories
+platformdirs>=4.0

@@ -65,6 +65,20 @@ DEFAULT_CONFIG = {
     "theme": "light",
     "watch_dir": "",
     "human_handoff": True,
+    "classify_mode": "topic",
+    # AI Analysis tab (OpenAI-compatible chat-completions endpoint).
+    "ai_base_url": "https://api.openai.com/v1",
+    "ai_api_key": "",
+    "ai_model": "gpt-4o-mini",
+    "ai_batch_size": 12,
+    "ai_max_keywords": 12,
+    "ai_instructions": "",
+    "keyword_clusters": (
+        "Locomotion: gait, walking, trot, trotting, quadruped, locomotion, leg\n"
+        "Control: control, controller, model predictive, mpc, stability, tracking\n"
+        "Learning: learning, neural, reinforcement, deep, policy, training\n"
+        "Sensing: sensor, imu, vision, perception, estimation, kalman, slam\n"
+    ),
 }
 
 class Config:

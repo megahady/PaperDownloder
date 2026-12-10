@@ -12,17 +12,30 @@ from dataclasses import dataclass, field, asdict
 
 try:
     import PyQt5
-    from PyQt5.QtCore import Qt
+    from PyQt5.QtCore import Qt, QSize
     from PyQt5.QtWidgets import QApplication, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QLineEdit, QPushButton, QTableView, QHeaderView, QFileDialog, QSpinBox, QDoubleSpinBox, QCheckBox, QMessageBox, QPlainTextEdit, QScrollArea, QMenu, QDialog, QAbstractItemView
 except Exception:  # pragma: no cover
     PyQt5 = None
-    Qt = QApplication = QWidget = QVBoxLayout = QHBoxLayout = QGridLayout = QLabel = QLineEdit = QPushButton = QTableView = QHeaderView = QFileDialog = QSpinBox = QDoubleSpinBox = QCheckBox = QMessageBox = QPlainTextEdit = QScrollArea = QMenu = QDialog = QAbstractItemView = None
+    Qt = QSize = QApplication = QWidget = QVBoxLayout = QHBoxLayout = QGridLayout = QLabel = QLineEdit = QPushButton = QTableView = QHeaderView = QFileDialog = QSpinBox = QDoubleSpinBox = QCheckBox = QMessageBox = QPlainTextEdit = QScrollArea = QMenu = QDialog = QAbstractItemView = None
 
 from logic.finder import finder_export
 from logic.system import open_url, reveal_in_filemanager
 from logic.config import DEFAULT_UNPAYWALL_EMAIL
 from .models import FinderResultsModel
 from .workers import FinderWorker
+from . import icons as ui_icons
+
+
+def _icon_color(config, role="text"):
+    """Theme-aware icon colour shared by the dialogs."""
+    dark = config.get("theme", "light") == "dark"
+    palette = {
+        "text": "#e6eaf2" if dark else "#2b3444",
+        "muted": "#8f99ab" if dark else "#6b7484",
+        "primary": "#ffffff",
+        "danger": "#ff7b7b" if dark else "#c0392b",
+    }
+    return palette.get(role, palette["text"])
 
 def _hint_names(inst):
     """Give every widget stored as ``self.<set_*|btn_*>`` the matching
@@ -45,9 +58,24 @@ class SettingsDialog(QDialog):
         super().__init__(main)
         self.config = config
         self.main = main
+        self._icon_buttons = []
         self.setWindowTitle("PaperFetch – Settings")
         self.resize(560, 470)
         self._build()
+
+    def _decorate(self, button, name, role="text", size=16):
+        """Attach a themed icon and remember it for later theme refreshes."""
+        if button is None:
+            return button
+        button.setIcon(ui_icons.icon(name, _icon_color(self.config, role), size))
+        button.setIconSize(QSize(size, size))
+        self._icon_buttons.append((button, name, role, size))
+        return button
+
+    def refresh_icons(self):
+        """Re-tint dialog icons after the app theme changes."""
+        for button, name, role, size in self._icon_buttons:
+            button.setIcon(ui_icons.icon(name, _icon_color(self.config, role), size))
 
     def _build(self):
         """Lay out every setting control (folder pickers, delays, checkboxes,
@@ -60,9 +88,11 @@ class SettingsDialog(QDialog):
         self.set_download_dir = QLineEdit(self.config.download_dir())
         self.set_download_dir.setReadOnly(True)
         wrap.addWidget(self.set_download_dir, r, 1)
-        brow = QPushButton("…")
+        brow = QPushButton("")
         brow.setFixedWidth(32)
+        brow.setToolTip("Choose download folder")
         brow.clicked.connect(self.main._pick_dir)
+        self._decorate(brow, "folder")
         wrap.addWidget(brow, r, 2)
         r += 1
 
@@ -130,10 +160,11 @@ class SettingsDialog(QDialog):
         self.set_firefox_profile.setPlaceholderText("~/Library/Application Support/Firefox/Profiles/xxxx.default-release")
         self.set_firefox_profile.setReadOnly(True)
         wrap.addWidget(self.set_firefox_profile, r, 1)
-        brow_fp = QPushButton("…")
+        brow_fp = QPushButton("")
         brow_fp.setFixedWidth(32)
         brow_fp.setToolTip("Pick your real Firefox profile (so Cloudflare challenges reuse your trusted cookies)")
         brow_fp.clicked.connect(self._pick_firefox_profile)
+        self._decorate(brow_fp, "folder")
         wrap.addWidget(brow_fp, r, 2)
         r += 1
 
@@ -154,11 +185,12 @@ class SettingsDialog(QDialog):
         wrap.addWidget(self.set_scidomains, r, 1, 1, 2)
         r += 1
 
-        self.btn_check_mirrors = QPushButton("🩺  Check mirror health")
+        self.btn_check_mirrors = QPushButton("Check mirror health")
         self.btn_check_mirrors.setToolTip(
             "Probe each listed mirror and log reachability, HTTP status, latency and "
             "whether a bot challenge was served.")
         self.btn_check_mirrors.clicked.connect(self.main._check_mirrors)
+        self._decorate(self.btn_check_mirrors, "activity")
         wrap.addWidget(self.btn_check_mirrors, r, 1, 1, 2)
         r += 1
 
@@ -167,9 +199,11 @@ class SettingsDialog(QDialog):
         self.set_watch_dir.setPlaceholderText(os.path.expanduser("~/Downloads"))
         self.set_watch_dir.setReadOnly(True)
         wrap.addWidget(self.set_watch_dir, r, 1)
-        brow2 = QPushButton("…")
+        brow2 = QPushButton("")
         brow2.setFixedWidth(32)
+        brow2.setToolTip("Choose folder to watch for manual PDFs")
         brow2.clicked.connect(self._pick_watch_dir)
+        self._decorate(brow2, "folder")
         wrap.addWidget(brow2, r, 2)
         r += 1
 
@@ -182,10 +216,12 @@ class SettingsDialog(QDialog):
 
         btns = QHBoxLayout()
         btns.addStretch(1)
-        close = QPushButton("✕  Cancel")
+        close = QPushButton("Cancel")
+        self._decorate(close, "x")
         close.clicked.connect(self.reject)
-        save = QPushButton("💾  Save Settings")
+        save = QPushButton("Save Settings")
         save.setStyleSheet("font-weight: bold; padding: 6px;")
+        self._decorate(save, "save", "primary")
         save.clicked.connect(lambda: (self.main._save_settings(silent=False), self.accept()))
         btns.addWidget(close)
         btns.addWidget(save)
@@ -219,10 +255,25 @@ class OAFinderDialog(QDialog):
         self.config = config
         self.main = main
         self.worker = None
+        self._icon_buttons = []
         self.setWindowTitle("Open-Access Paper Finder")
         self.resize(980, 640)
         self._build()
         self._apply_dialog_theme(config.get("theme", "dark"))
+
+    def _decorate(self, button, name, role="text", size=16):
+        """Attach a themed icon and remember it for later theme refreshes."""
+        if button is None:
+            return button
+        button.setIcon(ui_icons.icon(name, _icon_color(self.config, role), size))
+        button.setIconSize(QSize(size, size))
+        self._icon_buttons.append((button, name, role, size))
+        return button
+
+    def refresh_icons(self):
+        """Re-tint dialog icons after the app theme changes."""
+        for button, name, role, size in self._icon_buttons:
+            button.setIcon(ui_icons.icon(name, _icon_color(self.config, role), size))
 
     def _build(self):
         """Lay out: question/year/db options, API-key row, results table,
@@ -266,10 +317,11 @@ class OAFinderDialog(QDialog):
         api.addWidget(self._lab("IEEE API key:"), 0, 0)
         self.key_ieee = QLineEdit(os.environ.get("IEEE_API_KEY", ""))
         api.addWidget(self.key_ieee, 0, 1)
-        self.ibtn = QPushButton("…")
+        self.ibtn = QPushButton("")
         self.ibtn.setFixedWidth(30)
         self.ibtn.setToolTip("Browse for .env with IEEE_API_KEY / ELSEVIER_API_KEY / UNPAYWALL_EMAIL")
         self.ibtn.clicked.connect(self._load_env)
+        self._decorate(self.ibtn, "file")
         api.addWidget(self.ibtn, 0, 2)
         api.addWidget(self._lab("Elsevier API key:"), 0, 3)
         self.key_elsevier = QLineEdit(os.environ.get("ELSEVIER_API_KEY", ""))
@@ -296,22 +348,28 @@ class OAFinderDialog(QDialog):
 
         # Actions + status + log
         act = QHBoxLayout()
-        self.btn_run = QPushButton("🔍  Run search")
+        self.btn_run = QPushButton("Run search")
         self.btn_run.setStyleSheet("font-weight: bold; padding: 6px;")
+        self._decorate(self.btn_run, "search", "primary")
         self.btn_run.clicked.connect(self._run)
         act.addWidget(self.btn_run)
-        self.btn_stop = QPushButton("⏹  Stop")
+        self.btn_stop = QPushButton("Stop")
         self.btn_stop.setEnabled(False)
+        self._decorate(self.btn_stop, "stop-circle", "danger")
         self.btn_stop.clicked.connect(self._stop)
         act.addWidget(self.btn_stop)
         act.addStretch(1)
-        btn_exp = QPushButton("⇩ Export CSV")
+        btn_exp = QPushButton("Export CSV")
+        self._decorate(btn_exp, "download")
         btn_exp.clicked.connect(self._export_csv)
-        btn_expj = QPushButton("⇩ Export JSON")
+        btn_expj = QPushButton("Export JSON")
+        self._decorate(btn_expj, "download")
         btn_expj.clicked.connect(self._export_json)
-        btn_open = QPushButton("📂 Open output")
+        btn_open = QPushButton("Open output")
+        self._decorate(btn_open, "folder")
         btn_open.clicked.connect(self._open_output)
-        btn_dl = QPushButton("⬇ Feed DOIs to downloader")
+        btn_dl = QPushButton("Feed DOIs to downloader")
+        self._decorate(btn_dl, "download-cloud")
         btn_dl.clicked.connect(self._feed_dois)
         for b in (btn_exp, btn_expj, btn_open, btn_dl):
             act.addWidget(b)
@@ -447,17 +505,23 @@ class OAFinderDialog(QDialog):
         if not row:
             return
         menu = QMenu(self)
+        color = _icon_color(self.config, "text")
         doi = row.get("doi")
         if doi:
-            menu.addAction("Copy DOI", lambda d=str(doi): self._copy(d))
-            menu.addAction("🌐 Open doi.org", lambda d=str(doi): open_url(f"https://doi.org/{d}"))
-            menu.addAction("⬇ Open in PaperFetch main downloader",
-                           lambda d=str(doi): self._feed_dois())
+            act = menu.addAction("Copy DOI", lambda d=str(doi): self._copy(d))
+            act.setIcon(ui_icons.icon("copy", color, 16))
+            act = menu.addAction("Open doi.org", lambda d=str(doi): open_url(f"https://doi.org/{d}"))
+            act.setIcon(ui_icons.icon("globe", color, 16))
+            act = menu.addAction("Open in PaperFetch main downloader",
+                                 lambda d=str(doi): self._feed_dois())
+            act.setIcon(ui_icons.icon("download-cloud", color, 16))
         if row.get("pdf_url"):
-            menu.addAction("📄 Open PDF URL", lambda u=str(row.get("pdf_url")): open_url(u))
+            act = menu.addAction("Open PDF URL", lambda u=str(row.get("pdf_url")): open_url(u))
+            act.setIcon(ui_icons.icon("file-text", color, 16))
         t = row.get("title")
         if t:
-            menu.addAction("Copy title", lambda v=str(t): self._copy(v))
+            act = menu.addAction("Copy title", lambda v=str(t): self._copy(v))
+            act.setIcon(ui_icons.icon("copy", color, 16))
         menu.exec_(self.table.viewport().mapToGlobal(pos))
 
     def _on_row_double_clicked(self, index):
@@ -531,6 +595,8 @@ class OAFinderDialog(QDialog):
         self.setStyleSheet(
             f"QWidget {{ background: {base}; }}"
         )
+        if hasattr(self, "refresh_icons"):
+            self.refresh_icons()
 
 
 __all__ = ['OAFinderDialog', 'SettingsDialog']

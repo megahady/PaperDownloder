@@ -200,6 +200,7 @@ def crossref_record_by_doi(doi, with_abstract=True):
         "journal": (rec.get("journal") or rec.get("publisher_raw") or "").strip(),
         "abstract": abstract,
         "keywords": keywords,
+        "work_type": (meta.get("type") or "").strip().lower(),
     }
 
 def check_oa_via_unpaywall(doi, email=None):

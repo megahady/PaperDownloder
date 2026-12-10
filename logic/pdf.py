@@ -512,13 +512,18 @@ def _fetch_metadata_many(dois, progress=None, done_offset=0, total=0, max_worker
     return out
 
 
-def scan_pdf_folder(folder, enrich=True, progress=None):
+def scan_pdf_folder(folder, enrich=True, progress=None, rename_to_doi=False):
     """Walk *folder* for PDFs, register clean metadata into the DB, return rows.
 
     Priority: when a filename **is** a DOI (e.g. ``10.1007_978-...-110.pdf``),
     that DOI is trusted and its bibliographic record is fetched online (CrossRef,
     with an OpenAlex abstract fallback) instead of trusting damaged PDF titles.
     ``enrich=False`` gives a fast, offline scan for folder comparison.
+
+    With ``rename_to_doi=True`` each PDF whose DOI is known is renamed in place
+    to the download convention ``<doi with / and : replaced by _>.pdf``.  The
+    UI enables this only when scanning the configured download folder, so
+    manually added PDFs in ``paper_tank`` become uniformly named.
     """
     from .registry import register_download
 
@@ -594,12 +599,27 @@ def scan_pdf_folder(folder, enrich=True, progress=None):
             _filename_stem_title(fn),
             fn=fn,
         )
+        if rename_to_doi and doi:
+            # Give manually-added PDFs the same name as downloaded ones.  The
+            # title was already derived from the old filename above, so it is
+            # safe to rename now.  Never overwrite an existing file.
+            desired = os.path.join(
+                os.path.dirname(item["path"]),
+                (clean_doi(doi) or doi).replace("/", "_").replace(":", "_") + ".pdf")
+            if desired != item["path"] and not os.path.exists(desired):
+                try:
+                    os.rename(item["path"], desired)
+                    item["path"] = desired
+                    item["filename"] = os.path.basename(desired)
+                except OSError:
+                    pass
         fields = {
             "authors": (meta or {}).get("authors") or (item["existing"] or {}).get("authors") or "",
             "year": (meta or {}).get("year") or (item["existing"] or {}).get("year") or "",
             "journal": (meta or {}).get("journal") or (item["existing"] or {}).get("journal") or "",
             "abstract": (meta or {}).get("abstract") or (item["existing"] or {}).get("abstract") or "",
             "keywords": (meta or {}).get("keywords") or (item["existing"] or {}).get("keywords") or "",
+            "work_type": (meta or {}).get("work_type") or (item["existing"] or {}).get("work_type") or "",
         }
         if doi:
             try:
@@ -614,6 +634,7 @@ def scan_pdf_folder(folder, enrich=True, progress=None):
             "journal": fields["journal"],
             "abstract": fields["abstract"],
             "keywords": fields["keywords"],
+            "work_type": fields["work_type"],
             "doi": doi,
             "publisher": detect_publisher_from_doi(doi) if doi else "Unknown",
             "status": "downloaded",
@@ -658,6 +679,7 @@ def refresh_library_metadata(progress=None, only_damaged=False, max_workers=5):
                 title=rec.get("title") or "", authors=rec.get("authors") or "",
                 year=rec.get("year") or "", journal=rec.get("journal") or "",
                 abstract=rec.get("abstract") or "", keywords=rec.get("keywords") or "",
+                work_type=rec.get("work_type") or "",
                 status=p.get("status") or "downloaded",
                 source_folder=p.get("source_folder") or "")
             updated += 1

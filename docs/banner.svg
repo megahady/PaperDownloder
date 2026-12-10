@@ -1,0 +1,144 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="340" viewBox="0 0 1280 340" role="img" aria-label="PaperFetch — find, download, organize and analyze papers">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0a0f1d"/>
+      <stop offset="0.55" stop-color="#0f1a30"/>
+      <stop offset="1" stop-color="#0b1324"/>
+    </linearGradient>
+    <radialGradient id="glowA" cx="0.12" cy="0.15" r="0.55">
+      <stop offset="0" stop-color="#2f6fbf" stop-opacity="0.50"/>
+      <stop offset="1" stop-color="#2f6fbf" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowB" cx="0.92" cy="0.88" r="0.55">
+      <stop offset="0" stop-color="#2aa889" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#2aa889" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rule" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#2f6fbf" stop-opacity="0"/>
+      <stop offset="0.45" stop-color="#5aa2ff" stop-opacity="0.85"/>
+      <stop offset="1" stop-color="#2f6fbf" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="10"/>
+    </filter>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#000000" flood-opacity="0.45"/>
+    </filter>
+    <clipPath id="win">
+      <rect x="742" y="52" width="466" height="238" rx="14"/>
+    </clipPath>
+  </defs>
+
+  <rect width="1280" height="340" fill="url(#bg)"/>
+  <rect width="1280" height="340" fill="url(#glowA)"/>
+  <rect width="1280" height="340" fill="url(#glowB)"/>
+  <rect x="0" y="337" width="1280" height="3" fill="url(#rule)"/>
+
+  <!-- Left: wordmark and tagline -->
+  <g font-family="Inter, 'Segoe UI', Helvetica, Arial, sans-serif">
+    <g transform="translate(72 104)">
+      <rect x="0" y="-58" width="58" height="58" rx="14" fill="#12203a" stroke="#2f6fbf" stroke-opacity="0.55"/>
+      <g fill="none" stroke="#8fc0ff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M18 12v20a5 5 0 0 0 5 5h10"/>
+        <path d="M38 22v-9l-7-7H22a2 2 0 0 0-2 2v6"/>
+        <path d="M31 6v9h9"/>
+        <path d="M25 35l6 6 6-6"/>
+        <path d="M31 26v15"/>
+      </g>
+    </g>
+    <text x="150" y="78" font-size="62" font-weight="800" fill="#f2f6ff" letter-spacing="-1.2">PaperFetch</text>
+    <text x="152" y="118" font-size="23" font-weight="500" fill="#9db1d1">Find. Download. Organize. Analyze.</text>
+    <text x="152" y="152" font-size="15.5" fill="#7e91b2">A desktop workbench for your research library — local SQLite catalog,</text>
+    <text x="152" y="173" font-size="15.5" fill="#7e91b2">reference reconciliation, topic maps and AI-assisted keywords.</text>
+
+    <g font-size="13.5" font-weight="600">
+      <rect x="152" y="201" width="136" height="32" rx="16" fill="#13233d" stroke="#2f6fbf" stroke-opacity="0.45"/>
+      <text x="220" y="222" text-anchor="middle" fill="#bcd6ff">SQLite library</text>
+      <rect x="298" y="201" width="128" height="32" rx="16" fill="#13233d" stroke="#2f6fbf" stroke-opacity="0.45"/>
+      <text x="362" y="222" text-anchor="middle" fill="#bcd6ff">TF-IDF topics</text>
+      <rect x="436" y="201" width="134" height="32" rx="16" fill="#13233d" stroke="#2aa889" stroke-opacity="0.55"/>
+      <text x="503" y="222" text-anchor="middle" fill="#a9ecd9">AI keywords</text>
+    </g>
+  </g>
+
+  <!-- Right: stylized app window -->
+  <g filter="url(#shadow)">
+    <rect x="742" y="52" width="466" height="238" rx="14" fill="#101827" stroke="#26344d" stroke-width="1.5"/>
+  </g>
+  <g clip-path="url(#win)">
+    <!-- title bar -->
+    <rect x="742" y="52" width="466" height="30" fill="#0c1320"/>
+    <circle cx="760" cy="67" r="4" fill="#ff6b6b" opacity="0.85"/>
+    <circle cx="774" cy="67" r="4" fill="#ffd166" opacity="0.85"/>
+    <circle cx="788" cy="67" r="4" fill="#4dd08a" opacity="0.85"/>
+    <rect x="1010" y="61" width="150" height="12" rx="6" fill="#1a2740"/>
+
+    <!-- sidebar -->
+    <rect x="742" y="82" width="104" height="208" fill="#0d1524"/>
+    <rect x="754" y="96" width="72" height="22" rx="6" fill="#2f6fbf"/>
+    <circle cx="764" cy="107" r="3" fill="#ffffff"/>
+    <rect x="772" y="104" width="42" height="6" rx="3" fill="#ffffff" opacity="0.9"/>
+    <g fill="#7e91b2">
+      <circle cx="764" cy="140" r="3"/>
+      <rect x="772" y="137" width="48" height="6" rx="3"/>
+      <circle cx="764" cy="166" r="3"/>
+      <rect x="772" y="163" width="36" height="6" rx="3"/>
+      <circle cx="764" cy="192" r="3"/>
+      <rect x="772" y="189" width="44" height="6" rx="3"/>
+    </g>
+    <rect x="754" y="256" width="72" height="16" rx="5" fill="#142138" stroke="#233450"/>
+    <rect x="754" y="278" width="72" height="16" rx="5" fill="#142138" stroke="#233450"/>
+
+    <!-- table -->
+    <rect x="858" y="94" width="332" height="26" rx="5" fill="#15233a"/>
+    <g fill="#6f83a5" font-family="Inter, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="8" font-weight="600">
+      <text x="870" y="111">YEAR</text>
+      <text x="910" y="111">VENUE</text>
+      <text x="1010" y="111">TITLE</text>
+      <text x="1140" y="111">KEYWORDS</text>
+    </g>
+    <g font-family="Inter, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="7.6">
+      <g>
+        <rect x="858" y="124" width="332" height="24" rx="4" fill="#ffffff" fill-opacity="0.03"/>
+        <text x="870" y="140" fill="#5aa2ff" font-weight="700">2025</text>
+        <text x="910" y="140" fill="#8fa5c6">J. Field Robotics</text>
+        <rect x="1010" y="132" width="118" height="6" rx="3" fill="#8194b4" opacity="0.85"/>
+        <rect x="1140" y="132" width="38" height="7" rx="3.5" fill="#2aa889" opacity="0.75"/>
+      </g>
+      <g>
+        <rect x="858" y="152" width="332" height="24" rx="4" fill="#ffffff" fill-opacity="0.015"/>
+        <text x="870" y="168" fill="#5aa2ff" font-weight="700">2024</text>
+        <text x="910" y="168" fill="#8fa5c6">ICRA</text>
+        <rect x="1010" y="160" width="140" height="6" rx="3" fill="#8194b4" opacity="0.7"/>
+        <rect x="1140" y="160" width="48" height="7" rx="3.5" fill="#2f6fbf" opacity="0.85"/>
+      </g>
+      <g>
+        <rect x="858" y="180" width="332" height="24" rx="4" fill="#ffffff" fill-opacity="0.03"/>
+        <text x="870" y="196" fill="#5aa2ff" font-weight="700">2023</text>
+        <text x="910" y="196" fill="#8fa5c6">Bioinspir. Biomim.</text>
+        <rect x="1010" y="188" width="104" height="6" rx="3" fill="#8194b4" opacity="0.8"/>
+        <rect x="1140" y="188" width="42" height="7" rx="3.5" fill="#d4a017" opacity="0.8"/>
+      </g>
+      <g>
+        <rect x="858" y="208" width="332" height="24" rx="4" fill="#ffffff" fill-opacity="0.015"/>
+        <text x="870" y="224" fill="#5aa2ff" font-weight="700">2022</text>
+        <text x="910" y="224" fill="#8fa5c6">IEEE T-RO</text>
+        <rect x="1010" y="216" width="126" height="6" rx="3" fill="#8194b4" opacity="0.75"/>
+        <rect x="1140" y="216" width="54" height="7" rx="3.5" fill="#e8712f" opacity="0.8"/>
+      </g>
+    </g>
+
+    <!-- floating AI card -->
+    <g filter="url(#soft)">
+      <rect x="1022" y="236" width="176" height="76" rx="10" fill="#2f6fbf" opacity="0.25"/>
+    </g>
+    <rect x="1022" y="232" width="176" height="72" rx="10" fill="#13233d" stroke="#2f6fbf" stroke-opacity="0.55"/>
+    <g font-family="Inter, 'Segoe UI', Helvetica, Arial, sans-serif">
+      <circle cx="1042" cy="254" r="7" fill="#2aa889" fill-opacity="0.22" stroke="#2aa889"/>
+      <path d="M1039 254l2.2 2.2 4-4.2" fill="none" stroke="#6ee7c2" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="1056" y="258" font-size="9.5" font-weight="700" fill="#cfe0ff">AI keyword refinement</text>
+      <rect x="1036" y="270" width="108" height="5" rx="2.5" fill="#41577a"/>
+      <rect x="1036" y="281" width="84" height="5" rx="2.5" fill="#2f6fbf" opacity="0.8"/>
+    </g>
+  </g>
+</svg>

@@ -220,16 +220,18 @@ class FinderResultsModel(QAbstractTableModel):
 class LibraryModel(QAbstractTableModel):
     """Mendeley-style library table over SQLite paper rows.
 
-    Columns: Title, Authors, Year, Journal, DOI, Status, File. Status cells
-    are colour-coded; the underlying row dict is available via ``row_at``.
+    Columns: Year, Venue, DOI, Title, Authors, Keywords, Status, File. Status
+    cells are colour-coded; the underlying row dict is available via
+    ``row_at``.
     """
 
-    COLUMNS = ["Title", "Authors", "Year", "Journal", "DOI", "Status", "File"]
+    COLUMNS = ["Year", "Venue", "DOI", "Title", "Authors", "Keywords", "Status", "File"]
 
     def __init__(self, parent=None):
         """Start with an empty row list."""
         super().__init__(parent)
         self._rows = []
+        self._dark = False
 
     def rowCount(self, parent=QModelIndex()):
         return len(self._rows)
@@ -242,11 +244,33 @@ class LibraryModel(QAbstractTableModel):
             return self.COLUMNS[section]
         return None
 
+    def set_dark(self, dark):
+        """Switch the Year/Venue accent colour for the current theme."""
+        dark = bool(dark)
+        if dark == self._dark:
+            return
+        self._dark = dark
+        if self._rows:
+            self.dataChanged.emit(
+                self.index(0, 0),
+                self.index(len(self._rows) - 1, self.columnCount() - 1))
+
     def row_at(self, i):
         """Return the underlying dict for row *i* (or None)."""
         if 0 <= i < len(self._rows):
             return self._rows[i]
         return None
+
+    def update_keywords(self, paper_id, keywords):
+        """Set a row's keywords and repaint it without resetting the table."""
+        for index, row in enumerate(self._rows):
+            if row.get("id") == paper_id:
+                row["keywords"] = keywords or ""
+                self.dataChanged.emit(
+                    self.index(index, 0),
+                    self.index(index, self.columnCount() - 1))
+                return True
+        return False
 
     def data(self, index, role=Qt.DisplayRole):
         if not index.isValid():
@@ -257,6 +281,8 @@ class LibraryModel(QAbstractTableModel):
             val = r.get("_file_display") or r.get("file_path") or r.get("file_path_abs") or ""
         elif key == "status":
             val = r.get("status") or ""
+        elif key == "venue":
+            val = r.get("journal") or r.get("publisher") or ""
         else:
             val = r.get(key, "")
         if role == Qt.DisplayRole:
@@ -268,20 +294,21 @@ class LibraryModel(QAbstractTableModel):
                 except (TypeError, ValueError):
                     return 0
             return str(val)
-        if role == Qt.ForegroundRole and key == "status":
-            color = {
-                "downloaded": QColor("#2e7d32"),
-                "missing": QColor("#9e7b00"),
-                "failed": QColor("#c62828"),
-                "skipped": QColor("#9e7b00"),
-                "not_in_list": QColor("#607080"),
-                "stopped": QColor("#607080"),
-            }.get(str(val))
-            if color:
-                return color
-        if role == Qt.ToolTipRole:
-            if key in ("title", "abstract"):
-                return str(val)
+        if role == Qt.ForegroundRole:
+            if key in ("year", "venue"):
+                # Luminous green on the dark theme, blue on the light theme.
+                return QColor("#39ff14" if self._dark else "#1565c0")
+            if key == "status":
+                color = {
+                    "downloaded": QColor("#2e7d32"),
+                    "missing": QColor("#9e7b00"),
+                    "failed": QColor("#c62828"),
+                    "skipped": QColor("#9e7b00"),
+                    "not_in_list": QColor("#607080"),
+                    "stopped": QColor("#607080"),
+                }.get(str(val))
+                if color:
+                    return color
         return None
 
     def set_results(self, rows):

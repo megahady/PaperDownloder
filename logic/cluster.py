@@ -73,6 +73,10 @@ def cluster_texts(texts, k, seed=42, max_features=8000):
         "top_terms": top_terms,
         "coords": coords,
         "terms": terms,
+        "names": {},
+        "mode": "topic",
+        "title": "Library topics (TF-IDF + k-means)",
+        "description": "k=%d · title + abstract + keywords" % int(k),
     }
 
 
@@ -83,4 +87,24 @@ def cluster_label(top_terms, cluster_id, max_terms=4):
     return label or f"Cluster {cluster_id + 1}"
 
 
-__all__ = ["HAVE_SKLEARN", "cluster_texts", "cluster_label"]
+def result_label(result, cluster_id, max_terms=4, max_len=None):
+    """Label for a cluster in any result (topic or categorical).
+
+    Categorical classifiers supply ``names`` (e.g. "Conference", "Review",
+    "IEEE Transactions on Robotics"); topic clusters fall back to their mutual
+    terms. *max_len* truncates long labels for compact diagram annotations.
+    """
+    result = result or {}
+    names = result.get("names") or {}
+    name = names.get(cluster_id)
+    if name is None and str(cluster_id) in names:
+        name = names[str(cluster_id)]
+    if name is None:
+        name = cluster_label(result.get("top_terms"), cluster_id, max_terms)
+    name = str(name).strip() or f"Cluster {cluster_id + 1}"
+    if max_len and len(name) > max_len:
+        name = name[:max(1, max_len - 1)].rstrip() + "…"
+    return name
+
+
+__all__ = ["HAVE_SKLEARN", "cluster_texts", "cluster_label", "result_label"]
